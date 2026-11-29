@@ -47,6 +47,7 @@ server/scriptfiles/SAfull.hmap
 Thumbs.db
 .vscode/
 .idea/
+.pawnpro/
 .bash_logout
 .bashrc
 .profile
