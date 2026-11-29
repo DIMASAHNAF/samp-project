@@ -233,13 +233,25 @@ static KajurHUD_GetStyle(playerid)
     return KHUD_STYLE_SIMPLE; // New clean minimalist default (Image 2 + Status Bars!)
 }
 
+new bool:g_KajurExtraUIOpen[MAX_PLAYERS] = {false, ...};
+static gKajurHUD_LastStyle[MAX_PLAYERS] = {-1, ...};
+static gKajurHUD_LastCash[MAX_PLAYERS];
+static gKajurHUD_LastBank[MAX_PLAYERS];
+static gKajurHUD_LastTime[MAX_PLAYERS];
+static gKajurHUD_LastHp[MAX_PLAYERS];
+static gKajurHUD_LastFood[MAX_PLAYERS];
+static gKajurHUD_LastDrink[MAX_PLAYERS];
+static gKajurHUD_LastStress[MAX_PLAYERS];
+static gKajurHUD_LastZone[MAX_PLAYERS][24];
+static gKajurHUD_RefreshCtr[MAX_PLAYERS];
+
 static bool:KajurHUD_IsSuppressed(playerid)
 {
-    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || !PlayerData[playerid][pCreated])
         return true;
     if (!g_KajurHUDActive[playerid] || PlayerData[playerid][pTogHud])
         return true;
-    if (g_KajurPhoneOpen[playerid] || g_KajurInvOpen[playerid] || g_KajurClothesOpen[playerid] || g_KajurTableUIOpen[playerid] || g_KajurDealerUIOpen[playerid] || g_KajurSpawnUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurRadialOpen[playerid] || g_KajurToysEditOpen[playerid] || g_KajurSuiteUIOpen[playerid] || g_KajurTabletOpen[playerid] || g_KajurGarkotOpen[playerid] || g_KajurFacUIOpen[playerid])
+    if (g_KajurPhoneOpen[playerid] || g_KajurInvOpen[playerid] || g_KajurClothesOpen[playerid] || g_KajurTableUIOpen[playerid] || g_KajurDealerUIOpen[playerid] || g_KajurSpawnUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurRadialOpen[playerid] || g_KajurToysEditOpen[playerid] || g_KajurSuiteUIOpen[playerid] || g_KajurTabletOpen[playerid] || g_KajurGarkotOpen[playerid] || g_KajurFacUIOpen[playerid] || g_KajurExtraUIOpen[playerid] || CallLocalFunction("GLRadioHT_IsOpen", "d", playerid))
         return true;
     if (GetPlayerState(playerid) == PLAYER_STATE_SPECTATING)
         return true;
@@ -320,7 +332,7 @@ static KajurHUD_CreateGlobal()
 
     gKajurWM[7] = TextDrawCreate(268.0, 12.0, "GLRP");
     TextDrawFont(gKajurWM[7], 2);
-    TextDrawLetterSize(gKajurWM[7], 0.112, 0.56);
+    TextDrawLetterSize(gKajurWM[7], 0.125, 0.62);
     TextDrawAlignment(gKajurWM[7], 2);
     TextDrawColor(gKajurWM[7], 0x041208FF);
     TextDrawSetOutline(gKajurWM[7], 0);
@@ -1363,6 +1375,7 @@ stock KajurHUD_Hide(playerid)
     }
 
     gKajurHUD_ActiveStyle[playerid] = 0;
+    gKajurHUD_LastStyle[playerid] = -1;
     return 1;
 }
 
@@ -1370,6 +1383,8 @@ stock KajurHUD_Show(playerid)
 {
     if (KajurHUD_IsSuppressed(playerid))
         return 0;
+
+    gKajurHUD_LastStyle[playerid] = -1;
 
     if (!gKajurHUD_GlobalCreated) KajurHUD_CreateGlobal();
 
@@ -1551,7 +1566,7 @@ static KajurHUD_UpdatePlayer(playerid)
 
         PlayerTextDrawSetString(playerid, gKajurHUD1_P[playerid][2], zone);
         PlayerTextDrawSetString(playerid, gKajurHUD1_P[playerid][3], sprintf("%02d:%02d", h, m));
-        PlayerTextDrawSetString(playerid, gKajurHUD1_P[playerid][4], sprintf("%s", FormatNumber(GetMoney(playerid))));
+        PlayerTextDrawSetString(playerid, gKajurHUD1_P[playerid][4], cashStr);
         PlayerTextDrawSetString(playerid, gKajurHUD1_P[playerid][5], sprintf("~g~BNK ~w~%s", bankStr));
 
         new Float:fW = (KHUD1_BAR_W * foodPct) / 100.0;
@@ -1610,7 +1625,7 @@ static KajurHUD_UpdatePlayer(playerid)
         PlayerTextDrawSetString(playerid, gKajurHUD3_P[playerid][1], roleName);
         PlayerTextDrawShow(playerid, gKajurHUD3_P[playerid][1]);
 
-        PlayerTextDrawSetString(playerid, gKajurHUD3_P[playerid][2], sprintf("%s", FormatNumber(GetMoney(playerid))));
+        PlayerTextDrawSetString(playerid, gKajurHUD3_P[playerid][2], cashStr);
         PlayerTextDrawSetString(playerid, gKajurHUD3_P[playerid][3], sprintf("~g~BNK ~w~%s", bankStr));
 
         PlayerTextDrawSetString(playerid, gKajurHUD3_P[playerid][4], zone);
@@ -1672,10 +1687,45 @@ public KajurHUD_Tick()
         }
 
         new targetStyle = KajurHUD_GetStyle(i);
+        new bool:forceUpd = (gKajurHUD_LastStyle[i] != targetStyle);
         if (gKajurHUD_ActiveStyle[i] != targetStyle) {
             KajurHUD_Show(i);
+            forceUpd = true;
         }
-        KajurHUD_UpdatePlayer(i);
+        new h, m, s;
+        gettime(h, m, s);
+        new curTime = h * 60 + m;
+        new Float:hpPct, Float:armPct;
+        GetPlayerHealth(i, hpPct);
+        GetPlayerArmour(i, armPct);
+        new curHp = floatround(hpPct) + (floatround(armPct) << 8);
+        new curFood = floatround(PlayerData[i][pHunger]);
+        new curDrink = floatround(PlayerData[i][pEnergy]);
+        new curStress = floatround(g_KajurStress[i]);
+        new curCash = GetMoney(i);
+        new curBank = PlayerData[i][pBankMoney];
+        new Float:px, Float:py, Float:pz;
+        GetPlayerPos(i, px, py, pz);
+        new curZone[24];
+        strmid(curZone, GetLocation(px, py, pz), 0, 18);
+        if (forceUpd || ++gKajurHUD_RefreshCtr[i] >= 5
+            || curCash != gKajurHUD_LastCash[i] || curBank != gKajurHUD_LastBank[i]
+            || curTime != gKajurHUD_LastTime[i] || curHp != gKajurHUD_LastHp[i]
+            || curFood != gKajurHUD_LastFood[i] || curDrink != gKajurHUD_LastDrink[i]
+            || curStress != gKajurHUD_LastStress[i] || strcmp(curZone, gKajurHUD_LastZone[i], false) != 0)
+        {
+            gKajurHUD_LastStyle[i] = targetStyle;
+            gKajurHUD_LastCash[i] = curCash;
+            gKajurHUD_LastBank[i] = curBank;
+            gKajurHUD_LastTime[i] = curTime;
+            gKajurHUD_LastHp[i] = curHp;
+            gKajurHUD_LastFood[i] = curFood;
+            gKajurHUD_LastDrink[i] = curDrink;
+            gKajurHUD_LastStress[i] = curStress;
+            format(gKajurHUD_LastZone[i], 24, "%s", curZone);
+            gKajurHUD_RefreshCtr[i] = 0;
+            KajurHUD_UpdatePlayer(i);
+        }
     }
     return 1;
 }
@@ -1744,7 +1794,7 @@ public KajurSpeed_Tick()
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][5], sprintf("%.0f%%", fuel));
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][6], sprintf("%.0f%%", hpPct));
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][7], sprintf("%sENG  %sLGT  %s%s  %sBLT",
-                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~l~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~l~"));
+                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~w~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~w~"));
             }
             else if (targetStyle == KHUD_STYLE_RADIAL) {
                 new gearStr[4];
@@ -1781,7 +1831,7 @@ public KajurSpeed_Tick()
                 PlayerTextDrawShow(i, gKajurSpd_P[i][7]);
 
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][8], sprintf("%sENG  %sLGT  %s%s  %sBLT",
-                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~l~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~l~"));
+                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~w~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~w~"));
             }
             else {
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][0], sprintf("%d", spd));
@@ -1794,7 +1844,7 @@ public KajurSpeed_Tick()
                 PlayerTextDrawShow(i, gKajurSpd_P[i][2]);
 
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][3], sprintf("%sENG %sLGT %s%s %sBLT",
-                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~l~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~l~"));
+                    eng ? "~g~" : "~r~", lgt ? "~y~" : "~w~", lck ? "~r~" : "~g~", lck ? "LCK" : "OPN", blt ? "~g~" : "~w~"));
 
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][4], sprintf("F %.0f%%", fuel));
                 PlayerTextDrawSetString(i, gKajurSpd_P[i][6], sprintf("E %.0f%%", hpPct));
@@ -1824,6 +1874,8 @@ public KajurSpeed_Tick()
 forward KajurHUD_OpenMenu(playerid);
 public KajurHUD_OpenMenu(playerid)
 {
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
+        return 0;
     new cur = KajurHUD_GetStyle(playerid);
     new body[768];
     format(body, sizeof(body),
@@ -1919,6 +1971,13 @@ hook OnGameModeInitEx()
     return 1;
 }
 
+hook OnGameModeExit()
+{
+    if (gKajurHUD_Timer != -1) { KillTimer(gKajurHUD_Timer); gKajurHUD_Timer = -1; }
+    if (gKajurSpeed_Timer != -1) { KillTimer(gKajurSpeed_Timer); gKajurSpeed_Timer = -1; }
+    return 1;
+}
+
 hook OnPlayerConnect(playerid)
 {
     gKajurHUD1_Created[playerid] = false;
@@ -1936,7 +1995,6 @@ hook OnPlayerConnect(playerid)
     g_KajurPhoneOpen[playerid] = false;
     g_KajurInvOpen[playerid] = false;
     g_KajurDealerUIOpen[playerid] = false;
-    g_KajurSpawnUIOpen[playerid] = false;
     g_KajurWashUIOpen[playerid] = false;
     g_KajurRobUIOpen[playerid] = false;
     g_KajurRadialOpen[playerid] = false;
@@ -1947,6 +2005,10 @@ hook OnPlayerConnect(playerid)
     g_KajurTabletOpen[playerid] = false;
     g_KajurGarkotOpen[playerid] = false;
     g_KajurFacUIOpen[playerid] = false;
+    g_KajurExtraUIOpen[playerid] = false;
+    gKajurHUD_LastStyle[playerid] = -1;
+    gKajurHUD_RefreshCtr[playerid] = 0;
+    gKajurHUD_LastZone[playerid][0] = EOS;
     return 1;
 }
 
@@ -1964,7 +2026,6 @@ hook OnPlayerDisconnect(playerid, reason)
     g_KajurPhoneOpen[playerid] = false;
     g_KajurInvOpen[playerid] = false;
     g_KajurDealerUIOpen[playerid] = false;
-    g_KajurSpawnUIOpen[playerid] = false;
     g_KajurWashUIOpen[playerid] = false;
     g_KajurRobUIOpen[playerid] = false;
     g_KajurRadialOpen[playerid] = false;
@@ -1975,11 +2036,17 @@ hook OnPlayerDisconnect(playerid, reason)
     g_KajurTabletOpen[playerid] = false;
     g_KajurGarkotOpen[playerid] = false;
     g_KajurFacUIOpen[playerid] = false;
+    g_KajurExtraUIOpen[playerid] = false;
+    gKajurHUD_LastStyle[playerid] = -1;
+    gKajurHUD_RefreshCtr[playerid] = 0;
+    gKajurHUD_LastZone[playerid][0] = EOS;
     return 1;
 }
 
 CMD:hud(playerid, params[])
 {
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
+        return SendErrorMessage(playerid, "Kamu harus spawn terlebih dahulu.");
     if (!isnull(params)) {
         if (!strcmp(params, "4", true) || !strcmp(params, "simple", true)) {
             PlayerData[playerid][pHUD] = KHUD_STYLE_SIMPLE;
@@ -2034,6 +2101,8 @@ CMD:kajurhud(playerid, params[])
 
 CMD:speedomod(playerid, params[])
 {
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
+        return SendErrorMessage(playerid, "Kamu harus spawn terlebih dahulu.");
     g_KajurSpeedActive[playerid] = !g_KajurSpeedActive[playerid];
     if (!g_KajurSpeedActive[playerid]) KajurSpeed_Hide(playerid);
     ShowKajurToast(playerid, TOAST_INFO, "SPEEDOMETER", g_KajurSpeedActive[playerid] ? "Speedometer diaktifkan." : "Speedometer dimatikan.", 3000);

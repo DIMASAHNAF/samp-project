@@ -916,7 +916,7 @@ Dialog:GLDon_Shop(playerid, response, listitem, inputtext[])
             PlayerData[playerid][pGold] -= GLDON_PRICE_STARTER;
             AddBankMoney(playerid, 15000);
             Inventory_Add(playerid, "Snack", 2768, 3);
-            Inventory_Add(playerid, "Water", 2958, 3);
+            Inventory_Add(playerid, "Bottle of Water", 1484, 3);
             gDon_StarterClaimed[playerid] = true;
             GLDon_SaveMeta(playerid);
             SQL_SaveCharacter(playerid);

@@ -481,7 +481,8 @@ static GLStock_ChartRedraw()
 
 static GLStock_MarketStep()
 {
-    new Float:delta = float(random(1601) - 760) / 100.0;
+    new Float:delta = float(random(1601) - 800) / 100.0;
+    delta += (GLST_START_PRICE - gGLStockPrice) * 0.002;
     gGLStockPrice += delta;
 
     if (gGLStockPrice < 500.0) gGLStockPrice = 500.0;
@@ -693,6 +694,8 @@ static GLStock_PushOrder(playerid, side, Float:price, Float:qty, status)
 
 static GLStock_ApplyPercent(playerid, percent)
 {
+    if (!pGLStockWalletLoaded[playerid])
+        return ShowKajurToast(playerid, TOAST_WARNING, "MEMUAT DOMPET", "Data saham masih dimuat dari server...", 3000);
     new Float:price = (pGLStockType[playerid] == GLST_TYPE_MARKET) ? gGLStockPrice : pGLStockPriceInput[playerid];
     if (price <= 0.0) return 0;
 
@@ -766,6 +769,8 @@ static GLStock_MatchOrders()
 
 static GLStock_Submit(playerid)
 {
+    if (!pGLStockWalletLoaded[playerid])
+        return ShowKajurToast(playerid, TOAST_WARNING, "MEMUAT DOMPET", "Tunggu data dompet saham selesai dimuat terlebih dahulu.", 3500);
     new Float:qty = pGLStockQtyInput[playerid];
     if (qty < 0.01 || qty > 10000.0)
         return ShowKajurToast(playerid, TOAST_ERROR, "QTY TIDAK VALID", "Jumlah GLXC harus antara 0.01 - 10,000.", 3500);
@@ -835,7 +840,7 @@ static GLStock_Init()
 
     new Float:p = GLST_START_PRICE;
     for (new i = 0; i < GLST_HIST_MAX; i++) {
-        p += float(random(1601) - 760) / 100.0;
+        p += float(random(1601) - 800) / 100.0;
         if (p < 500.0) p = 500.0;
         gGLStockHist[i] = p;
     }

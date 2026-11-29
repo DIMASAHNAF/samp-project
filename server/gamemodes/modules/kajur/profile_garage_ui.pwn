@@ -127,6 +127,23 @@ public KajurSuite_CloseOthers(playerid, exceptId)
     if (exceptId != 12) CallLocalFunction("GLRadioHT_Close", "dd", playerid, 0);
     if (exceptId != 13) CallLocalFunction("GLStock_ForceClose", "dd", playerid, 0);
     if (exceptId != 14) CallLocalFunction("GLAtmHack_ForceClose", "dd", playerid, 0);
+    if (exceptId != 15) CallLocalFunction("KajurProg_CloseUI", "dd", playerid, 0);
+    if (exceptId != 16) CallLocalFunction("KajurVehStor_Close", "dd", playerid, 0);
+    return 1;
+}
+
+static KPG_SanitizeTD(const src[], dest[], maxlen)
+{
+    new j = 0, len = strlen(src);
+    for (new i = 0; i < len && j < maxlen - 1; i++) {
+        if (src[i] == '{' && i + 7 < len && src[i + 7] == '}') { i += 7; continue; }
+        new c = src[i];
+        if (c == '~' || c == '|' || c == '%' || c == '\r' || c == '\n') c = ' ';
+        else if (c < 32 || c > 126) c = ' ';
+        dest[j++] = c;
+    }
+    dest[j] = EOS;
+    if (j == 0) format(dest, maxlen, "-");
     return 1;
 }
 
@@ -245,7 +262,7 @@ public KajurStats_Close(playerid, bool:cancelSelect)
 forward KajurStats_Open(playerid, targetid);
 public KajurStats_Open(playerid, targetid)
 {
-    if (!IsPlayerConnected(playerid) || !IsPlayerConnected(targetid)) return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || !IsPlayerConnected(targetid) || !SQL_IsCharacterLogged(targetid)) return 0;
     if (!gKStat_GCreated) KStat_CreateGlobal();
 
     KajurSuite_CloseOthers(playerid, 7);
@@ -333,18 +350,20 @@ public KajurStats_Open(playerid, targetid)
     PlayerTextDrawSetProportional(playerid, gKStat_PTD_FinR[playerid], 1);
 
     // Bottom Bento Card: Identitas & Karakter (2 columns)
-    new facStr[24];
-    if (PlayerData[targetid][pFaction] != -1) format(facStr, sizeof(facStr), "%s", GetInitials(Faction_GetName(targetid)));
+    new facStr[24], cleanOrigin[32], cleanRank[32];
+    if (PlayerData[targetid][pFaction] != -1) KPG_SanitizeTD(GetInitials(Faction_GetName(targetid)), facStr, sizeof(facStr));
     else format(facStr, sizeof(facStr), "Sipil");
+    KPG_SanitizeTD(PlayerData[targetid][pOrigin], cleanOrigin, sizeof(cleanOrigin));
+    KPG_SanitizeTD(Faction_GetRank(targetid), cleanRank, sizeof(cleanRank));
 
     new charL[220], charR[220];
     format(charL, sizeof(charL),
         "~g~~h~PEKERJAAN~n~~w~%s~n~~n~~g~~h~GENDER / ASAL~n~~w~%s - %s~n~~n~~g~~h~HEALTH / ARMOUR~n~~r~%.0f HP  ~g~~h~%.0f AP",
-        GetPlayerJobName(targetid), (PlayerData[targetid][pGender] == 2) ? "Wanita" : "Pria", PlayerData[targetid][pOrigin],
+        GetPlayerJobName(targetid), (PlayerData[targetid][pGender] == 2) ? "Wanita" : "Pria", cleanOrigin,
         ReturnHealth2(targetid), ReturnArmour2(targetid));
     format(charR, sizeof(charR),
         "~g~~h~FAKSI / PANGKAT~n~~w~%s (%s)~n~~n~~g~~h~TANGGAL LAHIR~n~~w~%s~n~~n~~g~~h~STORY / WARN~n~%s  ~r~%d/20",
-        facStr, Faction_GetRank(targetid), PlayerData[targetid][pBirthdate],
+        facStr, cleanRank, PlayerData[targetid][pBirthdate],
         PlayerData[targetid][pStory] ? "~g~Accepted" : "~r~None", PlayerData[targetid][pWarnings]);
 
     gKStat_PTD_CharL[playerid] = CreatePlayerTextDraw(playerid, 259.0, 261.0, charL);
@@ -503,6 +522,7 @@ static KGar_Refresh(playerid)
             new statTxt[16];
             if (VehicleData[vid][cInsideInsurance]) { dotCol = 0xF59E0BFF; format(statTxt, sizeof(statTxt), "~y~ASURANSI"); }
             else if (VehicleData[vid][cImpounded] != -1) { dotCol = 0xEF4444FF; format(statTxt, sizeof(statTxt), "~r~IMPOUND"); }
+            else if (VehicleData[vid][cDespawn] == 1) { dotCol = 0x52FF2EFF; format(statTxt, sizeof(statTxt), "~g~~h~GARKOT"); }
             else if (IsVehicleOnGarage(vid)) { dotCol = 0x52FF2EFF; format(statTxt, sizeof(statTxt), "~g~~h~GARASI"); }
             else { dotCol = 0x22C55EFF; format(statTxt, sizeof(statTxt), "~g~SPAWNED"); }
 
@@ -536,7 +556,7 @@ static KGar_Refresh(playerid)
 
         new Float:vx, Float:vy, Float:vz, Float:vhp = 1000.0, Float:vfuel = 100.0;
         new locStr[32];
-        if (IsValidVehicle(VehicleData[vid][cVehicle])) {
+        if (IsValidVehicle(VehicleData[vid][cVehicle]) && VehicleData[vid][cDespawn] == 0) {
             GetVehiclePos(VehicleData[vid][cVehicle], vx, vy, vz);
             GetVehicleHealth(VehicleData[vid][cVehicle], vhp);
             vfuel = CoreVehicles[VehicleData[vid][cVehicle]][vehFuel];
@@ -731,10 +751,14 @@ public KajurProfGar_OnClickTD(playerid, Text:clickedid)
         }
         if (gKGar_Total[playerid] < 1) return 1;
         new vid = gKGar_List[playerid][gKGar_SelIdx[playerid]];
+        if (!Iter_Contains(DynamicVehicles, vid) || !Vehicle_IsOwner(playerid, vid)) {
+            KajurGarage_Close(playerid, true);
+            return 1;
+        }
 
         if (clickedid == gKGar_BtnGPS) {
-            if (!IsValidVehicle(VehicleData[vid][cVehicle]) || VehicleData[vid][cInsideInsurance] || VehicleData[vid][cImpounded] != -1 || IsVehicleOnGarage(vid)) {
-                ShowKajurToast(playerid, TOAST_WARNING, "LACAK GPS", "Kendaraan ini sedang di Garasi / Asuransi / Impound.", 3500);
+            if (!IsValidVehicle(VehicleData[vid][cVehicle]) || VehicleData[vid][cDespawn] == 1 || VehicleData[vid][cInsideInsurance] || VehicleData[vid][cImpounded] != -1 || IsVehicleOnGarage(vid)) {
+                ShowKajurToast(playerid, TOAST_WARNING, "LACAK GPS", "Kendaraan ini sedang di Garasi / Garkot / Asuransi / Impound.", 3500);
                 return 1;
             }
             new Float:vx, Float:vy, Float:vz;
@@ -745,8 +769,12 @@ public KajurProfGar_OnClickTD(playerid, Text:clickedid)
             return 1;
         }
         if (clickedid == gKGar_BtnLock) {
-            if (!IsValidVehicle(VehicleData[vid][cVehicle])) {
+            if (!IsValidVehicle(VehicleData[vid][cVehicle]) || VehicleData[vid][cDespawn] == 1) {
                 ShowKajurToast(playerid, TOAST_WARNING, "KUNCI", "Kendaraan tidak sedang spawn di luar.", 3000);
+                return 1;
+            }
+            if (GetVehicleVirtualWorld(VehicleData[vid][cVehicle]) != GetPlayerVirtualWorld(playerid)) {
+                ShowKajurToast(playerid, TOAST_WARNING, "KUNCI", "Kendaraan berada di Virtual World yang berbeda.", 3000);
                 return 1;
             }
             new Float:vx, Float:vy, Float:vz;

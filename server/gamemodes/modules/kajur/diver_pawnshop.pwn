@@ -101,6 +101,16 @@ static gKPawn_Stock[KPAWN_ITEM_COUNT] = { 12, 12, 10, 8, 2 };
 static bool:gKDiv_OnDuty[MAX_PLAYERS] = {false, ...};
 static gKDiv_OrigSkin[MAX_PLAYERS] = {0, ...};
 static gKDiv_BoatVeh[MAX_PLAYERS] = {INVALID_VEHICLE_ID, ...};
+
+forward KajurDiver_OwnsVeh(vehid);
+public KajurDiver_OwnsVeh(vehid)
+{
+    if (vehid < 1 || vehid >= MAX_VEHICLES) return 0;
+    foreach (new p : Player) {
+        if (IsPlayerConnected(p) && gKDiv_BoatVeh[p] == vehid) return 1;
+    }
+    return 0;
+}
 static gKDiv_ZoneIdx[MAX_PLAYERS] = {-1, ...};
 static gKDiv_LastZone[MAX_PLAYERS] = {-1, ...};
 static gKDiv_ZonesDone[MAX_PLAYERS] = {0, ...};

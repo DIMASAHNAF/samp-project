@@ -70,6 +70,9 @@ static bool:gSpawn_IsPreview[MAX_PLAYERS] = {false, ...};
 static bool:gSpawn_SkipSave[MAX_PLAYERS] = {false, ...};
 static bool:gSpawn_PendingFirstSpawn[MAX_PLAYERS] = {false, ...};
 static gSpawn_ShowTimer[MAX_PLAYERS] = {-1, ...};
+static gSpawn_TimeoutTimer[MAX_PLAYERS] = {-1, ...};
+static gSpawn_OpenTick[MAX_PLAYERS] = {0, ...};
+static gSpawn_QueryToken[MAX_PLAYERS] = {0, ...};
 
 // Captured saved coordinates before camera switch
 static Float:gSpawn_LastPos[MAX_PLAYERS][4];
@@ -120,12 +123,34 @@ static KajurSpawn_SaveTimestamp(playerid)
     return 1;
 }
 
+static KSpawn_SanitizeTD(const src[], dest[], maxlen)
+{
+    new j = 0;
+    for (new i = 0; src[i] != EOS && j < maxlen - 1; i++) {
+        new c = src[i];
+        if (c == '~' || c == '|' || c == '%' || c == '\r' || c == '\n' || c == '\t') {
+            dest[j++] = ' ';
+        } else if (c >= 32 && c <= 126) {
+            dest[j++] = c;
+        }
+    }
+    dest[j] = EOS;
+    if (j == 0) format(dest, maxlen, "-");
+    return 1;
+}
+
 static KajurSpawn_ResetVars(playerid)
 {
     if (gSpawn_ShowTimer[playerid] != -1) {
         KillTimer(gSpawn_ShowTimer[playerid]);
         gSpawn_ShowTimer[playerid] = -1;
     }
+    if (gSpawn_TimeoutTimer[playerid] != -1) {
+        KillTimer(gSpawn_TimeoutTimer[playerid]);
+        gSpawn_TimeoutTimer[playerid] = -1;
+    }
+    gSpawn_OpenTick[playerid] = 0;
+    gSpawn_QueryToken[playerid] = 0;
     gSpawn_UIActive[playerid] = false;
     g_KajurSpawnUIOpen[playerid] = false;
     gSpawn_StormMode[playerid] = false;
@@ -236,6 +261,10 @@ static KajurSpawn_CloseUI(playerid, bool:cancelSelect = true)
         KillTimer(gSpawn_ShowTimer[playerid]);
         gSpawn_ShowTimer[playerid] = -1;
     }
+    if (gSpawn_TimeoutTimer[playerid] != -1) {
+        KillTimer(gSpawn_TimeoutTimer[playerid]);
+        gSpawn_TimeoutTimer[playerid] = -1;
+    }
 
     if (gSpawn_GlobalCreated) {
         for (new i = 0; i < sizeof(gSpawn_G); i++) {
@@ -268,6 +297,7 @@ static KajurSpawn_ShowUI(playerid)
     // Suppress HUD/Hotbar cleanly while picking spawn
     g_KajurSpawnUIOpen[playerid] = true;
     gSpawn_UIActive[playerid] = true;
+    gSpawn_OpenTick[playerid] = GetTickCount();
     CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
 
     // Resolve House & Faction Locker targets
@@ -277,11 +307,11 @@ static KajurSpawn_ShowUI(playerid)
     // Isolate player visually & show smooth cinematic Los Santos / LSIA aerial camera
     if (!gSpawn_PendingFirstSpawn[playerid]) {
         TogglePlayerControllable(playerid, 0);
+        SetPlayerInterior(playerid, 0);
+        SetPlayerVirtualWorld(playerid, 9000 + playerid);
+        InterpolateCameraPos(playerid, 1525.0, -2318.0, 56.0, 1692.0, -2256.0, 32.0, 18000, CAMERA_MOVE);
+        InterpolateCameraLookAt(playerid, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.5, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.0, 18000, CAMERA_MOVE);
     }
-    SetPlayerInterior(playerid, 0);
-    SetPlayerVirtualWorld(playerid, 9000 + playerid);
-    InterpolateCameraPos(playerid, 1525.0, -2318.0, 56.0, 1692.0, -2256.0, 32.0, 18000, CAMERA_MOVE);
-    InterpolateCameraLookAt(playerid, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.5, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.0, 18000, CAMERA_MOVE);
 
     new bool:storm = gSpawn_StormMode[playerid];
     new hid = gSpawn_HouseIdx[playerid];
@@ -325,8 +355,11 @@ static KajurSpawn_ShowUI(playerid)
             "~y~LAST LOCATION~n~~w~Dialihkan ke Bandara LSIA~n~~y~[BADAI - KE BANDARA]");
     } else {
         new lastZone[36];
-        format(lastZone, sizeof(lastZone), "%s", GetLocation(gSpawn_LastPos[playerid][0], gSpawn_LastPos[playerid][1], gSpawn_LastPos[playerid][2]));
-        if (isnull(lastZone)) format(lastZone, sizeof(lastZone), "Los Santos");
+        if (gSpawn_LastPos[playerid][0] == 0.0 && gSpawn_LastPos[playerid][1] == 0.0 && gSpawn_LastPos[playerid][2] == 0.0) {
+            format(lastZone, sizeof(lastZone), "Bandara LS (LSIA)");
+        } else {
+            KSpawn_SanitizeTD(GetLocation(gSpawn_LastPos[playerid][0], gSpawn_LastPos[playerid][1], gSpawn_LastPos[playerid][2]), lastZone, sizeof(lastZone));
+        }
         cardBgCol[0] = 0x12261AE6;
         cardBarCol[0] = 0x52FF2EFF;
         format(cardText[0], sizeof(cardText[]),
@@ -340,10 +373,12 @@ static KajurSpawn_ShowUI(playerid)
         format(cardText[1], sizeof(cardText[]),
             "~r~RUMAH SAYA~n~~w~Tidak bisa spawn rumah~n~~r~[TERKUNCI PASCA BADAI]");
     } else if (hid != -1) {
+        new cleanAddr[40];
+        KSpawn_SanitizeTD(HouseData[hid][houseAddress], cleanAddr, sizeof(cleanAddr));
         cardBgCol[1] = 0x122622E6;
         cardBarCol[1] = 0x10B981FF;
         format(cardText[1], sizeof(cardText[]),
-            "~g~RUMAH SAYA~n~~w~%s~n~~g~[TERSEDIA]", HouseData[hid][houseAddress]);
+            "~g~RUMAH SAYA~n~~w~%s~n~~g~[TERSEDIA]", cleanAddr);
     } else {
         cardBgCol[1] = 0x131926E0;
         cardBarCol[1] = 0x27593AFF;
@@ -372,12 +407,13 @@ static KajurSpawn_ShowUI(playerid)
             "~r~%s~n~~w~Dialihkan ke Bandara LSIA~n~~r~[TERKUNCI PASCA BADAI]",
             (lid != -1) ? "MARKAS FAKSI" : "PUSAT KOTA LS");
     } else if (lid != -1 && PlayerData[playerid][pFaction] != -1) {
-        new facName[32];
+        new facName[32], cleanFac[32];
         strmid(facName, FactionData[PlayerData[playerid][pFaction]][factionName], 0, 24, sizeof(facName));
+        KSpawn_SanitizeTD(facName, cleanFac, sizeof(cleanFac));
         cardBgCol[3] = 0x1D1A36E6;
         cardBarCol[3] = 0xA855F7FF;
         format(cardText[3], sizeof(cardText[]),
-            "~p~MARKAS FAKSI~n~~w~%s~n~~g~[TERSEDIA]", facName);
+            "~p~MARKAS FAKSI~n~~w~%s~n~~g~[TERSEDIA]", cleanFac);
     } else {
         cardBgCol[3] = 0x12261AE6;
         cardBarCol[3] = 0x52FF2EFF;
@@ -438,10 +474,10 @@ static KajurSpawn_Execute(playerid, cardIdx)
 
     switch (cardIdx) {
         case KSPAWN_CARD_LAST: {
-            if (storm) {
-                // Badai / Server Restart -> Last Location redirects to Bandara LSIA!
+            if (storm || (gSpawn_LastPos[playerid][0] == 0.0 && gSpawn_LastPos[playerid][1] == 0.0 && gSpawn_LastPos[playerid][2] == 0.0)) {
+                // Badai / Server Restart or unset origin -> Bandara LSIA fallback!
                 format(toastTitle, sizeof(toastTitle), "SPAWN BANDARA LSIA");
-                format(toastBody, sizeof(toastBody), "Server baru saja badai/restart! Last Location dialihkan ke Bandara LSIA.");
+                format(toastBody, sizeof(toastBody), storm ? "Server baru saja badai/restart! Last Location dialihkan ke Bandara LSIA." : "Koordinat terakhir belum tercatat, dialihkan aman ke Bandara LSIA.");
             } else {
                 tx = gSpawn_LastPos[playerid][0];
                 ty = gSpawn_LastPos[playerid][1];
@@ -485,7 +521,7 @@ static KajurSpawn_Execute(playerid, cardIdx)
                 return 0;
             }
             new lid = gSpawn_LockerIdx[playerid];
-            if (lid != -1 && PlayerData[playerid][pFaction] != -1) {
+            if (lid != -1 && Iter_Contains(Lockers, lid) && PlayerData[playerid][pFaction] != -1) {
                 tx = LockerData[lid][lPos][0];
                 ty = LockerData[lid][lPos][1];
                 tz = LockerData[lid][lPos][2];
@@ -587,19 +623,41 @@ public KajurSpawn_Begin(playerid)
     InterpolateCameraPos(playerid, 1525.0, -2318.0, 56.0, 1692.0, -2256.0, 32.0, 18000, CAMERA_MOVE);
     InterpolateCameraLookAt(playerid, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.5, KSPAWN_LSIA_X, KSPAWN_LSIA_Y, KSPAWN_LSIA_Z + 1.0, 18000, CAMERA_MOVE);
 
+    new tok = ++gSpawn_QueryToken[playerid];
+    if (gSpawn_TimeoutTimer[playerid] != -1) KillTimer(gSpawn_TimeoutTimer[playerid]);
+    gSpawn_TimeoutTimer[playerid] = SetTimerEx("KajurSpawn_TimeoutFallback", 6000, false, "ddd", playerid, PlayerData[playerid][pID], tok);
+
     new query[128];
     mysql_format(g_iHandle, query, sizeof(query),
         "SELECT `last_logout` FROM `kajur_spawn_state` WHERE `char_id` = '%d' LIMIT 1",
         PlayerData[playerid][pID]);
-    mysql_tquery(g_iHandle, query, "KajurSpawn_OnQuery", "dd", playerid, PlayerData[playerid][pID]);
+    mysql_tquery(g_iHandle, query, "KajurSpawn_OnQuery", "ddd", playerid, PlayerData[playerid][pID], tok);
     return 1;
 }
 
-forward KajurSpawn_OnQuery(playerid, charid);
-public KajurSpawn_OnQuery(playerid, charid)
+forward KajurSpawn_TimeoutFallback(playerid, charid, tok);
+public KajurSpawn_TimeoutFallback(playerid, charid, tok)
 {
-    if (!IsPlayerConnected(playerid) || PlayerData[playerid][pID] != charid || !g_KajurSpawnUIOpen[playerid])
+    gSpawn_TimeoutTimer[playerid] = -1;
+    if (!IsPlayerConnected(playerid) || PlayerData[playerid][pID] != charid || !g_KajurSpawnUIOpen[playerid] || gSpawn_QueryToken[playerid] != tok)
         return 0;
+    if (gSpawn_UIActive[playerid]) return 0;
+
+    gSpawn_StormMode[playerid] = true;
+    KajurSpawn_ShowUI(playerid);
+    return 1;
+}
+
+forward KajurSpawn_OnQuery(playerid, charid, tok);
+public KajurSpawn_OnQuery(playerid, charid, tok)
+{
+    if (!IsPlayerConnected(playerid) || PlayerData[playerid][pID] != charid || !g_KajurSpawnUIOpen[playerid] || gSpawn_QueryToken[playerid] != tok)
+        return 0;
+
+    if (gSpawn_TimeoutTimer[playerid] != -1) {
+        KillTimer(gSpawn_TimeoutTimer[playerid]);
+        gSpawn_TimeoutTimer[playerid] = -1;
+    }
 
     new lastLogout = 0;
     if (cache_num_rows() > 0) {
@@ -636,6 +694,7 @@ public KajurSpawn_OnClickTD(playerid, Text:clickedid)
 
     // Pressing ESC automatically spawns player safely (Bandara if badai, Last Loc if normal)
     if (clickedid == Text:INVALID_TEXT_DRAW) {
+        if (GetTickCount() - gSpawn_OpenTick[playerid] < 350) return 1;
         KajurSpawn_Execute(playerid, gSpawn_StormMode[playerid] ? KSPAWN_CARD_AIRPORT : KSPAWN_CARD_LAST);
         return 1;
     }

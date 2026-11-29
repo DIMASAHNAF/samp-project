@@ -205,7 +205,7 @@ stock KajurRadial_Open(playerid)
     if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
         return 0;
 
-    if (PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pCuffed])
+    if (PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pCuffed] || PlayerData[playerid][pJailTime] > 0)
         return SendErrorMessage(playerid, "Tidak dapat membuka Radial Menu dalam kondisi ini.");
 
     if (gKRad_Open[playerid]) {
@@ -213,7 +213,7 @@ stock KajurRadial_Open(playerid)
         return 1;
     }
 
-    if (g_KajurInvOpen[playerid] || g_KajurPhoneOpen[playerid] || g_KajurTableUIOpen[playerid] || g_KajurDealerUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurSpawnUIOpen[playerid] || g_KajurToysEditOpen[playerid] || g_KajurFishGameOpen[playerid] || g_KajurQTEOpen[playerid] || g_KajurSuiteUIOpen[playerid] || g_KajurTabletOpen[playerid] || g_KajurGarkotOpen[playerid] || g_KajurFacUIOpen[playerid])
+    if (Dialog_Opened(playerid) || g_KajurInvOpen[playerid] || g_KajurPhoneOpen[playerid] || g_KajurClothesOpen[playerid] || g_KajurTableUIOpen[playerid] || g_KajurDealerUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurSpawnUIOpen[playerid] || g_KajurToysEditOpen[playerid] || g_KajurFishGameOpen[playerid] || g_KajurQTEOpen[playerid] || g_KajurSuiteUIOpen[playerid] || g_KajurTabletOpen[playerid] || g_KajurGarkotOpen[playerid] || g_KajurFacUIOpen[playerid] || g_KajurExtraUIOpen[playerid] || CallLocalFunction("GLRadioHT_IsOpen", "d", playerid))
         return 0;
 
     gKRad_Open[playerid] = true;
@@ -286,7 +286,7 @@ stock KajurRadial_Open(playerid)
         // 4. Tiny discrete 1-word micro-tag floating neatly below the ring (keeps circles pure icon-only!)
         gKRad_NodeHint[playerid][i] = CreatePlayerTextDraw(playerid, cx, cy + 27.2, gKRad_InVeh[playerid] ? gKRad_VehHints[i] : gKRad_FootHints[i]);
         PlayerTextDrawFont(playerid, gKRad_NodeHint[playerid][i], 2);
-        PlayerTextDrawLetterSize(playerid, gKRad_NodeHint[playerid][i], 0.098, 0.50);
+        PlayerTextDrawLetterSize(playerid, gKRad_NodeHint[playerid][i], 0.130, 0.62);
         PlayerTextDrawAlignment(playerid, gKRad_NodeHint[playerid][i], 2);
         PlayerTextDrawColor(playerid, gKRad_NodeHint[playerid][i], 0xC2FFB5E0);
         PlayerTextDrawSetOutline(playerid, gKRad_NodeHint[playerid][i], 1);
@@ -315,11 +315,12 @@ static KajurRadial_Execute(playerid, idx)
     KajurRadial_Close(playerid, !chainsToTD);
     PlayerPlaySound(playerid, 1083, 0.0, 0.0, 0.0);
 
+    new opened = 1;
     if (!inVeh) {
         switch (idx) {
-            case 0: KajurInv_Open(playerid);                                    // TAS (Inventory)
-            case 1: KajurPhone_Open(playerid);                                  // HP  (Smartphone)
-            case 2: CallLocalFunction("KajurDoc_Open", "dddd", playerid, playerid, 0, -1); // DOC (Visual e-KTP/SIM/STNK/KTA Card!)
+            case 0: opened = KajurInv_Open(playerid);                                    // TAS (Inventory)
+            case 1: opened = CallLocalFunction("KajurPhone_TryOpen", "d", playerid);     // HP  (Smartphone)
+            case 2: opened = CallLocalFunction("KajurDoc_Open", "dddd", playerid, playerid, 0, -1); // DOC (Visual e-KTP/SIM/STNK/KTA Card!)
             case 3: cmd_acc(playerid);                                          // TOYS / Aksesoris
             case 4: cmd_animlist(playerid);                                     // ANIM / Emote
             case 5: Dialog_Show(playerid, KajurRadialVeh, DIALOG_STYLE_LIST, "Green Line - Kendaraan, Tablet & HUD",
@@ -331,10 +332,13 @@ static KajurRadial_Execute(playerid, idx)
             case 0: cmd_engine(playerid);                                       // MESIN
             case 1: cmd_lock(playerid);                                         // KUNCI
             case 2: cmd_seatbelt(playerid, "");                                 // SABUK
-            case 3: KajurPhone_Open(playerid);                                  // HP  (Smartphone)
-            case 4: KajurInv_Open(playerid);                                    // TAS (Inventory)
-            case 5: CallLocalFunction("KajurDoc_Open", "dddd", playerid, playerid, 1, -1); // DOC (Visual SIM & KTP Traffic Stop!)
+            case 3: opened = CallLocalFunction("KajurPhone_TryOpen", "d", playerid);     // HP  (Smartphone)
+            case 4: opened = KajurInv_Open(playerid);                                    // TAS (Inventory)
+            case 5: opened = CallLocalFunction("KajurDoc_Open", "dddd", playerid, playerid, 1, -1); // DOC (Visual SIM & KTP Traffic Stop!)
         }
+    }
+    if (chainsToTD && !opened) {
+        CancelSelectTextDraw(playerid);
     }
     return 1;
 }
@@ -422,7 +426,7 @@ static bool:KajurRad_IsAtDoor(playerid)
 
 // Android + PC Friendly Shortcuts:
 //   - On-Foot:    Double-Tap [H] (Android + PC!) or [MMB] (PC)
-//   - In-Vehicle: [H] (Android + PC! except at garage door) or [2] (PC)
+//   - In-Vehicle: Double-Tap [H] (Android + PC! except at garage door) or [2] (PC)
 //   - Commands:   /r, /radial, /menu
 hook OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
 {
@@ -457,9 +461,18 @@ hook OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
             }
         }
     } else if (pState == PLAYER_STATE_DRIVER || pState == PLAYER_STATE_PASSENGER) {
-        // Android + PC native in-car shortcut: [H] (KEY_CTRL_BACK) when not at garage/garkot, or [2] (KEY_SUBMISSION) when not at a vehicle job/service spot
-        if (((newkeys & KEY_CTRL_BACK) && !(oldkeys & KEY_CTRL_BACK) && !KajurRad_IsAtDoor(playerid) && !CallLocalFunction("KajurGarkot_HasNear", "d", playerid)) ||
-            ((newkeys & KEY_SUBMISSION) && !(oldkeys & KEY_SUBMISSION) && !CallLocalFunction("KajurShort_HasVehContext", "d", playerid))) {
+        // Android + PC native in-car shortcut: Double-Tap [H] (KEY_CTRL_BACK) when not at garage/garkot, or [2] (KEY_SUBMISSION) when not at a vehicle job/service spot
+        if ((newkeys & KEY_CTRL_BACK) && !(oldkeys & KEY_CTRL_BACK)) {
+            if (!KajurRad_IsAtDoor(playerid) && !CallLocalFunction("KajurGarkot_HasNear", "d", playerid)) {
+                if (tick - gKRad_LastHTick[playerid] <= 450 && tick - gKRad_LastKeyTick[playerid] >= 400) {
+                    gKRad_LastHTick[playerid] = 0;
+                    gKRad_LastKeyTick[playerid] = tick;
+                    KajurRadial_Open(playerid);
+                } else {
+                    gKRad_LastHTick[playerid] = tick;
+                }
+            }
+        } else if ((newkeys & KEY_SUBMISSION) && !(oldkeys & KEY_SUBMISSION) && !CallLocalFunction("KajurShort_HasVehContext", "d", playerid)) {
             if (tick - gKRad_LastKeyTick[playerid] >= 350) {
                 gKRad_LastKeyTick[playerid] = tick;
                 KajurRadial_Open(playerid);

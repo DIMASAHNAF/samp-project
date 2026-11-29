@@ -69,6 +69,11 @@ static gKPA_NewContactName[MAX_PLAYERS][32];
 static gKPA_AdSlot[MAX_PLAYERS][4];
 static gKPA_ActiveAdIdx[MAX_PLAYERS] = {-1, ...};
 
+static gKPA_TransferTick[MAX_PLAYERS] = {0, ...};
+static gKPA_AdTick[MAX_PLAYERS] = {0, ...};
+static gKPA_MsgTick[MAX_PLAYERS] = {0, ...};
+static gKPA_ReplyTick[MAX_PLAYERS] = {0, ...};
+
 // ========================= LIVE IN-MEMORY CITY ADS RING BUFFER =========================
 
 enum eKPhoneAd {
@@ -335,7 +340,7 @@ public KajurPhone_PopOut(playerid, appType, const sender[], const preview[])
         return 0;
     if (gKPhone_Silent[playerid] && appType != KPOP_APP_CALL)
         return 0;
-    if (g_KajurInvOpen[playerid] || g_KajurRadialOpen[playerid])
+    if (g_KajurInvOpen[playerid] || g_KajurRadialOpen[playerid] || g_KajurTabletOpen[playerid])
         return 0;
 
     KajurPhonePop_Hide(playerid);
@@ -771,7 +776,7 @@ static KPA_RenderWAList(playerid)
     if (gKPA_Page[playerid] < 0) gKPA_Page[playerid] = 0;
     new offset = gKPA_Page[playerid] * 4;
 
-    new q[384];
+    new q[640];
     mysql_format(g_iHandle, q, sizeof(q),
         "SELECT CASE WHEN `sender_num` = %d THEN `receiver_num` ELSE `sender_num` END AS `peer_num`, \
          MAX(`id`) AS `last_id`, \
@@ -998,7 +1003,7 @@ static KPA_RenderTwitter(playerid)
     for (new r = 0; r < 3; r++) gKPA_TwitRowID[playerid][r] = 0;
     if (gKPA_Page[playerid] < 0) gKPA_Page[playerid] = 0;
 
-    new q[340];
+    new q[640];
     if (isForYou) {
         mysql_format(g_iHandle, q, sizeof(q),
             "SELECT t.`id`, t.`author_handle`, t.`content`, t.`likes`, t.`replies`, DATE_FORMAT(t.`created_at`, '%%H:%%i') AS `tm`, \
@@ -1139,6 +1144,10 @@ static KPA_OpenWAChatWith(playerid, targetNum, const displayName[] = "")
 
 static KPA_SendWAMessage(playerid, targetNum, const rawMsg[])
 {
+    if (PlayerData[playerid][pMuted])
+        return SendErrorMessage(playerid, "Kamu sedang terkena mute.");
+    if (GetTickCount() - gKPA_MsgTick[playerid] < 3000)
+        return SendErrorMessage(playerid, "Tunggu 3 detik sebelum mengirim pesan WhatsApp lagi.");
     if (targetNum <= 0)
         return SendErrorMessage(playerid, "Nomor WhatsApp tujuan tidak valid.");
     if (targetNum == PlayerData[playerid][pPhone])
@@ -1150,6 +1159,7 @@ static KPA_SendWAMessage(playerid, targetNum, const rawMsg[])
     format(msg, sizeof(msg), "%s", rawMsg);
     if (strlen(msg) < 1) return 0;
 
+    gKPA_MsgTick[playerid] = GetTickCount();
     new myNum = PlayerData[playerid][pPhone];
     new myName[32];
     format(myName, sizeof(myName), "%s", ReturnName(playerid, 0));
@@ -1158,7 +1168,7 @@ static KPA_SendWAMessage(playerid, targetNum, const rawMsg[])
     new bool:targetViewingChat = (targetid != INVALID_PLAYER_ID && IsPlayerConnected(targetid)
         && gKPhone_Open[targetid] && gKPhone_Screen[targetid] == KPHONE_SCR_WA_CHAT && gKPA_WAPeerNum[targetid] == myNum);
 
-    new q[384];
+    new q[768];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_wa_messages` (`sender_num`, `sender_name`, `receiver_num`, `message`, `is_read`) VALUES (%d, '%e', %d, '%e', %d)",
         myNum, myName, targetNum, msg, targetViewingChat ? 1 : 0);
@@ -1254,34 +1264,63 @@ public KajurPhone_OnCallEvent(callerid, targetid, callState)
 Dialog:KPABankTransfer(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
-    new targetid, amount;
-    if (sscanf(inputtext, "ud", targetid, amount))
-        return SendSyntaxMessage(playerid, "Format: [ID/Nama Player] [Jumlah]");
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid)
-        return SendErrorMessage(playerid, "Player tujuan tidak valid!");
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+        return SendErrorMessage(playerid, "Tidak bisa transfer dalam kondisi saat ini.");
+    if (PlayerData[playerid][pRekening] == 0)
+        return SendErrorMessage(playerid, "Kamu belum memiliki rekening bank (/newrek di Bank).");
+    if (GetTickCount() - gKPA_TransferTick[playerid] < 3000)
+        return SendErrorMessage(playerid, "Tunggu 3 detik sebelum transfer berikutnya.");
+
+    new tgtStr[32], amtStr[24], targetid, amount;
+    if (sscanf(inputtext, "s[32]s[24]", tgtStr, amtStr) || !IsNumeric(amtStr) || sscanf(tgtStr, "u", targetid))
+        return SendSyntaxMessage(playerid, "Format: [ID/Nama Player] [Jumlah Angka Murni]");
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid || !SQL_IsCharacterLogged(targetid))
+        return SendErrorMessage(playerid, "Player tujuan tidak valid atau belum login karakter!");
+    if (PlayerData[targetid][pRekening] == 0)
+        return SendErrorMessage(playerid, "Player tujuan belum memiliki rekening bank!");
+
+    amount = strval(amtStr);
     if (amount < 1 || amount > PlayerData[playerid][pBankMoney])
         return SendErrorMessage(playerid, "Saldo bank kamu tidak mencukupi.");
+    if (amount > (2147483647 - PlayerData[targetid][pBankMoney]))
+        return SendErrorMessage(playerid, "Nominal melebihi batas maksimal saldo bank penerima!");
 
+    gKPA_TransferTick[playerid] = GetTickCount();
     PlayerData[playerid][pBankMoney] -= amount;
     PlayerData[targetid][pBankMoney] += amount;
+    SQL_SaveCharacter(playerid);
+    SQL_SaveCharacter(targetid);
 
     ShowKajurToast(playerid, TOAST_SUCCESS, "M-BANKING", sprintf("Transfer %s ke %s berhasil!", FormatNumber(amount), ReturnName(targetid, 0)), 4500);
     ShowKajurToast(targetid, TOAST_SUCCESS, "M-BANKING MASUK", sprintf("Terima %s dari %s.", FormatNumber(amount), ReturnName(playerid, 0)), 4500);
+    Log_Write("logs/transfer_log.txt", "[%s] [MBANKING] %s (CharID:%d) transferred %s -> %s (CharID:%d)",
+        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], FormatNumber(amount), ReturnName(targetid, 0), PlayerData[targetid][pID]);
     return 1;
 }
 
 Dialog:KPAPostAd(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
-    if (strlen(inputtext) < 5)
-        return SendErrorMessage(playerid, "Teks iklan terlalu pendek (minimal 5 karakter).");
+    if (PlayerData[playerid][pScore] < 2)
+        return SendErrorMessage(playerid, "Minimal Level 2 untuk memasang iklan!");
+    if (PlayerData[playerid][pMuted])
+        return SendErrorMessage(playerid, "Kamu sedang terkena mute.");
+    if (GetTickCount() - gKPA_AdTick[playerid] < 60000)
+        return SendErrorMessage(playerid, "Tunggu 60 detik sebelum memasang iklan lagi.");
+
+    new cleanAd[96];
+    KPA_SanitizeTD(inputtext, cleanAd, sizeof(cleanAd));
+    if (strlen(cleanAd) < 5)
+        return SendErrorMessage(playerid, "Teks iklan terlalu pendek (minimal 5 karakter bersih).");
     if (GetMoney(playerid) < 50)
         return SendErrorMessage(playerid, "Biaya pasang iklan dari HP adalah $50.");
 
+    gKPA_AdTick[playerid] = GetTickCount();
     GiveMoney(playerid, -50);
-    KajurPhone_AddAdFeed(PlayerData[playerid][pPhone], ReturnName(playerid, 0), inputtext);
-    SendClientMessageToAllEx(COLOR_GREEN, "[IKLAN - GREEN LINE OS] "WHITE"%s "YELLOW"[Hub: #%d - %s]", inputtext, PlayerData[playerid][pPhone], ReturnName(playerid, 0));
+    KajurPhone_AddAdFeed(PlayerData[playerid][pPhone], ReturnName(playerid, 0), cleanAd);
+    SendClientMessageToAllEx(COLOR_GREEN, "[IKLAN - GREEN LINE OS] "WHITE"%s "YELLOW"[Hub: #%d - %s]", cleanAd, PlayerData[playerid][pPhone], ReturnName(playerid, 0));
     ShowKajurToast(playerid, TOAST_SUCCESS, "IKLAN TERBIT", "Iklan berhasil disiarkan ke seluruh kota ($50).", 4000);
+    Log_Write("logs/ad_log.txt", "[%s] %s (#%d): %s", ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pPhone], cleanAd);
     return 1;
 }
 
@@ -1325,7 +1364,12 @@ Dialog:KPAWASendMsg(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
     if (isnull(inputtext)) return 1;
-    KPA_SendWAMessage(playerid, gKPA_WAPeerNum[playerid], inputtext);
+    new msg[144];
+    format(msg, sizeof(msg), "%s", inputtext);
+    if (!strcmp(msg, "[LOC:", true, 5)) {
+        strins(msg, " ", 0);
+    }
+    KPA_SendWAMessage(playerid, gKPA_WAPeerNum[playerid], msg);
     return 1;
 }
 
@@ -1373,6 +1417,12 @@ Dialog:KPAContactAddNum(playerid, response, listitem, inputtext[])
     if (num <= 0) return SendErrorMessage(playerid, "Nomor HP tidak valid.");
 
     for (new i = 0; i < MAX_CONTACTS; i++) {
+        if (ContactData[playerid][i][contactExists] && ContactData[playerid][i][contactNumber] == num) {
+            return SendErrorMessage(playerid, "Nomor #%d sudah tersimpan atas nama %s.", num, ContactData[playerid][i][contactName]);
+        }
+    }
+
+    for (new i = 0; i < MAX_CONTACTS; i++) {
         if (!ContactData[playerid][i][contactExists]) {
             ContactData[playerid][i][contactExists] = true;
             ContactData[playerid][i][contactNumber] = num;
@@ -1382,7 +1432,7 @@ Dialog:KPAContactAddNum(playerid, response, listitem, inputtext[])
             mysql_format(g_iHandle, q, sizeof(q),
                 "INSERT INTO `contacts` (`ID`, `contactName`, `contactNumber`) VALUES (%d, '%e', %d)",
                 PlayerData[playerid][pID], gKPA_NewContactName[playerid], num);
-            mysql_tquery(g_iHandle, q, "OnContactAdd", "dd", playerid, i);
+            mysql_tquery(g_iHandle, q, "OnContactAdd", "ddd", playerid, i, g_MysqlRaceCheck[playerid]);
 
             ShowKajurToast(playerid, TOAST_SUCCESS, "KONTAK TERSIMPAN", sprintf("%s (#%d) ditambahkan!", gKPA_NewContactName[playerid], num), 3500);
             return 1;
@@ -1395,6 +1445,8 @@ Dialog:KPAContactAddNum(playerid, response, listitem, inputtext[])
 Dialog:KPATwitPost(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
+    if (PlayerData[playerid][pMuted])
+        return SendErrorMessage(playerid, "Kamu sedang terkena mute.");
     if (strlen(inputtext) < 2)
         return SendErrorMessage(playerid, "Tweet terlalu pendek.");
     if (strlen(inputtext) > 120)
@@ -1407,7 +1459,7 @@ Dialog:KPATwitPost(playerid, response, listitem, inputtext[])
     new handle[32];
     format(handle, sizeof(handle), "%s", ReturnName(playerid, 0));
 
-    new q[320];
+    new q[640];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_tweets` (`author_char_id`, `author_handle`, `content`, `parent_id`) VALUES (%d, '%e', '%e', 0)",
         PlayerData[playerid][pID], handle, inputtext);
@@ -1431,6 +1483,10 @@ Dialog:KPATwitPost(playerid, response, listitem, inputtext[])
 Dialog:KPATwitReply(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
+    if (PlayerData[playerid][pMuted])
+        return SendErrorMessage(playerid, "Kamu sedang terkena mute.");
+    if (GetTickCount() - gKPA_ReplyTick[playerid] < 3000)
+        return SendErrorMessage(playerid, "Tunggu 3 detik sebelum membalas tweet lagi.");
     new tid = gKPA_ActiveReplyTweet[playerid];
     if (tid <= 0) return 1;
     if (strlen(inputtext) < 2)
@@ -1438,19 +1494,23 @@ Dialog:KPATwitReply(playerid, response, listitem, inputtext[])
     if (strlen(inputtext) > 110)
         return SendErrorMessage(playerid, "Balasan maksimal 110 karakter.");
 
+    gKPA_ReplyTick[playerid] = GetTickCount();
     new handle[32];
     format(handle, sizeof(handle), "%s", ReturnName(playerid, 0));
 
-    new q[320];
+    new q[640];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_tweets` (`author_char_id`, `author_handle`, `content`, `parent_id`) VALUES (%d, '%e', '%e', %d)",
         PlayerData[playerid][pID], handle, inputtext, tid);
     new Cache:ins = mysql_query(g_iHandle, q);
+    new err = mysql_errno(g_iHandle);
     cache_delete(ins);
 
-    mysql_format(g_iHandle, q, sizeof(q), "UPDATE `kajur_tweets` SET `replies` = `replies` + 1 WHERE `id` = %d", tid);
-    new Cache:upd = mysql_query(g_iHandle, q);
-    cache_delete(upd);
+    if (err == 0) {
+        mysql_format(g_iHandle, q, sizeof(q), "UPDATE `kajur_tweets` SET `replies` = `replies` + 1 WHERE `id` = %d", tid);
+        new Cache:upd = mysql_query(g_iHandle, q);
+        cache_delete(upd);
+    }
 
     // Notify original tweet author via Twitter Pop-Out if online
     mysql_format(g_iHandle, q, sizeof(q), "SELECT `author_char_id` FROM `kajur_tweets` WHERE `id` = %d LIMIT 1", tid);
@@ -1617,7 +1677,8 @@ public KajurPhone_OnClickPTD(playerid, PlayerText:playertextid)
                                     cache_get_value_name(k, "source_name", sLbl, sizeof(sLbl));
                                     cache_get_value_name_int(k, "amount", amt);
                                     cache_get_value_name_int(k, "status", st);
-                                    format(mutasi, sizeof(mutasi), "%s%s\t"GREEN"%s\t%s\n", mutasi, sLbl, FormatNumber(amt), (st == 1) ? GREEN"LUNAS" : YELLOW"UNPAID");
+                                    format(mutasi, sizeof(mutasi), "%s%s\t"GREEN"%s\t%s\n", mutasi, sLbl, FormatNumber(amt),
+                                        (st == 1) ? GREEN"LUNAS CASH" : ((st == 2) ? CYAN"LUNAS BANK" : ((st == 3) ? RED"BATAL" : YELLOW"UNPAID")));
                                 }
                             }
                             cache_delete(mRes);
@@ -1657,7 +1718,7 @@ public KajurPhone_OnClickPTD(playerid, PlayerText:playertextid)
                         case 3: cmd_hud(playerid, "");
                         case 4: {
                             KajurPhone_Close(playerid, true);
-                            cmd_acc(playerid);
+                            CallLocalFunction("cmd_toys", "ds", playerid, "\1");
                         }
                     }
                 }
@@ -1773,7 +1834,7 @@ public KPA_SecondTick()
         if (gKPop_Active[p]) {
             if (gKPop_IsCall[p] && PlayerData[p][pCallLine] == INVALID_PLAYER_ID) {
                 KajurPhonePop_Hide(p);
-            } else if (nowTick >= gKPop_ExpireTick[p]) {
+            } else if ((nowTick - gKPop_ExpireTick[p]) >= 0) {
                 KajurPhonePop_Hide(p);
             }
         }
@@ -1872,6 +1933,10 @@ hook OnPlayerConnect(playerid)
     gKPA_ActiveReplyTweet[playerid] = 0;
     gKPA_ActiveContactSlot[playerid] = -1;
     gKPA_ActiveAdIdx[playerid] = -1;
+    gKPA_TransferTick[playerid] = 0;
+    gKPA_AdTick[playerid] = 0;
+    gKPA_MsgTick[playerid] = 0;
+    gKPA_ReplyTick[playerid] = 0;
     return 1;
 }
 

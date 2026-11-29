@@ -21,10 +21,9 @@ MySqlStartConnection()
     mysql_log(ERROR | WARNING);
  
     if(g_iHandle == MYSQL_INVALID_HANDLE || mysql_errno(g_iHandle) != 0) {
-        SendRconCommand("password lk&iu&sds7*)");
         SendRconCommand("hostname Occurred error connection to database ...");
- 
-        printf("[Database] Connection to \"%s\" failed!", MYSQL_DATABASE);
+        printf("[Database] Connection to \"%s\" failed! Shutting down safely.", MYSQL_DATABASE);
+        SendRconCommand("exit");
     }
     else printf("[Database] Connection to \"%s\" passed!", MYSQL_DATABASE);
     return 1;

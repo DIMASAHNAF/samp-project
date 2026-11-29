@@ -276,6 +276,10 @@ public GLRadioHT_Refresh(playerid)
     return 1;
 }
 
+forward GLRadioHT_IsOpen(playerid);
+public GLRadioHT_IsOpen(playerid)
+    return (IsPlayerConnected(playerid) && gHT_Open[playerid]) ? 1 : 0;
+
 forward GLRadioHT_Close(playerid, bool:cancelSelect);
 public GLRadioHT_Close(playerid, bool:cancelSelect)
 {
@@ -292,8 +296,10 @@ public GLRadioHT_Close(playerid, bool:cancelSelect)
 
     GLHT_DestroyPTDs(playerid);
     gHT_Open[playerid] = false;
+    g_KajurSuiteUIOpen[playerid] = false;
     gHT_Input[playerid][0] = EOS;
 
+    CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
     if (cancelSelect && IsPlayerConnected(playerid)) CancelSelectTextDraw(playerid);
     return 1;
 }
@@ -312,8 +318,10 @@ public GLRadioHT_Open(playerid)
     if (gHT_Open[playerid]) GLRadioHT_Close(playerid, false);
 
     gHT_Open[playerid] = true;
+    g_KajurSuiteUIOpen[playerid] = true;
     gHT_OpenTick[playerid] = GetTickCount();
     gHT_Input[playerid][0] = EOS;
+    CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
 
     for (new i = 0; i < gHT_GCount; i++) TextDrawShowForPlayer(playerid, gHT_G[i]);
     TextDrawShowForPlayer(playerid, gHT_BtnPower);
@@ -484,6 +492,8 @@ CMD:ht(playerid, params[])
 {
     if (!SQL_IsLogged(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
         return SendErrorMessage(playerid, "Kamu harus login dan spawn terlebih dahulu.");
+    if (PlayerData[playerid][pInjured] || PlayerData[playerid][pCuffed] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+        return SendErrorMessage(playerid, "Kamu tidak bisa membuka Walkie-Talkie HT sekarang.");
 
     return GLRadioHT_Open(playerid);
 }

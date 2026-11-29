@@ -41,6 +41,18 @@ static bool:gAK_AutoEnabled = true;
 static gAK_AutoIntervalMin = 60;
 static gAK_AutoMode = AK_MODE_BIASA;
 static gAK_AutoTimer = -1;
+static bool:gAK_FreeSweep[MAX_DYNAMIC_VEHICLES] = {false, ...};
+
+forward AK_ConsumeFreeSweep(carid);
+public AK_ConsumeFreeSweep(carid)
+{
+    if (carid < 0 || carid >= MAX_DYNAMIC_VEHICLES) return 0;
+    if (gAK_FreeSweep[carid]) {
+        gAK_FreeSweep[carid] = false;
+        return 1;
+    }
+    return 0;
+}
 
 // Helpers
 static AK_GetDriver(vehicleid)
@@ -166,9 +178,11 @@ static AK_CreateTextDraws()
     return 1;
 }
 
-static AK_ShowForPlayer(playerid)
+stock AK_ShowForPlayer(playerid)
 {
     if (!gAK_TDCreated || gAK_Active == 0)
+        return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid))
         return 0;
 
     for (new i = 0; i < sizeof(gAK_TD); i++) {
@@ -182,8 +196,12 @@ static AK_ShowForAll()
     if (!gAK_TDCreated)
         AK_CreateTextDraws();
 
-    for (new i = 0; i < sizeof(gAK_TD); i++) {
-        TextDrawShowForAll(gAK_TD[i]);
+    foreach (new p : Player) {
+        if (IsPlayerConnected(p) && SQL_IsCharacterLogged(p) && IsPlayerSpawned(p)) {
+            for (new i = 0; i < sizeof(gAK_TD); i++) {
+                TextDrawShowForPlayer(p, gAK_TD[i]);
+            }
+        }
     }
     return 1;
 }
@@ -282,13 +300,30 @@ stock AK_Start(mode, seconds, const triggeredBy[] = "SISTEM")
 static AK_ExecuteSweep()
 {
     new sweptPlayer = 0, sweptTemp = 0, sweptOther = 0;
+    new bool:attachedTrailer[MAX_VEHICLES];
+    new maxv = GetVehiclePoolSize();
+    if (maxv >= MAX_VEHICLES) maxv = MAX_VEHICLES - 1;
 
-    for (new vid = 1, maxv = GetVehiclePoolSize(); vid <= maxv; vid++) {
+    for (new tv = 1; tv <= maxv; tv++) {
+        if (!IsValidVehicle(tv) || GetVehicleVirtualWorld(tv) != 0) continue;
+        if (IsTrailerAttachedToVehicle(tv)) {
+            new tr = GetVehicleTrailer(tv);
+            if (tr >= 1 && tr < MAX_VEHICLES) attachedTrailer[tr] = true;
+        }
+    }
+
+    for (new vid = 1; vid <= maxv; vid++) {
         if (!IsValidVehicle(vid))
+            continue;
+        if (GetVehicleVirtualWorld(vid) != 0 || attachedTrailer[vid])
             continue;
 
         // Driver seated -> ALWAYS SAFE in both BIASA and PAKSA
         if (AK_GetDriver(vid) != INVALID_PLAYER_ID)
+            continue;
+
+        // Protect active Diver, SkyClean, and Courier temp job vehicles while worker is in shift
+        if (CallLocalFunction("KajurSkyClean_OwnsVeh", "d", vid) || CallLocalFunction("KajurDiver_OwnsVeh", "d", vid) || CallLocalFunction("KajurCourier_OwnsVeh", "d", vid))
             continue;
 
         new id = Vehicle_GetID(vid);
@@ -327,6 +362,7 @@ static AK_ExecuteSweep()
                 VehicleData[id][cInsideInsurance] = 1;
                 VehicleData[id][cInsuranceTime]   = 0;
                 VehicleData[id][cLocked]          = 1;
+                gAK_FreeSweep[id] = true;
 
                 DisableVehicleSpeedCap(vid);
                 Vehicle_Save(id);
@@ -338,6 +374,7 @@ static AK_ExecuteSweep()
                     ShowKajurToast(ownerid, TOAST_WARNING, "KENDARAAN DISAPU", sprintf("%s masuk Kantor Asuransi (GRATIS, /claiminsurance).", vehname), 5500);
                 }
 
+                CallLocalFunction("KajurVehStor_OnVehDestroy", "d", vid);
                 DestroyVehicle(vid);
                 VehicleData[id][cVehicle] = INVALID_VEHICLE_ID;
                 sweptPlayer++;
@@ -347,6 +384,13 @@ static AK_ExecuteSweep()
                 if (gAK_Mode == AK_MODE_BIASA) {
                     if (VehicleData[id][cLocked] || GetDoorStatus(vid) || AK_HasAnyOccupant(vid))
                         continue;
+                } else {
+                    foreach (new p : Player) {
+                        if (IsPlayerConnected(p) && IsPlayerInVehicle(p, vid)) {
+                            RemovePlayerFromVehicle(p);
+                            ShowKajurToast(p, TOAST_WARNING, "ASURANSI PAKSA", "Kamu diturunkan karena kendaraan di-respawn!", 4000);
+                        }
+                    }
                 }
                 RespawnVehicle(vid);
                 sweptOther++;
@@ -357,10 +401,18 @@ static AK_ExecuteSweep()
             if (gAK_Mode == AK_MODE_BIASA) {
                 if (GetDoorStatus(vid) || AK_HasAnyOccupant(vid))
                     continue;
+            } else {
+                foreach (new p : Player) {
+                    if (IsPlayerConnected(p) && IsPlayerInVehicle(p, vid)) {
+                        RemovePlayerFromVehicle(p);
+                        ShowKajurToast(p, TOAST_WARNING, "ASURANSI PAKSA", "Kamu diturunkan karena tidak ada pengemudi!", 4000);
+                    }
+                }
             }
 
             if (CoreVehicles[vid][vehTemporary]) {
                 CoreVehicles[vid][vehTemporary] = false;
+                CallLocalFunction("KajurVehStor_OnVehDestroy", "d", vid);
                 DestroyVehicle(vid);
                 sweptTemp++;
             } else {

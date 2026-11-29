@@ -3558,6 +3558,7 @@ Vehicle_Reset(i)
     Iter_Clear(CarsStorage[i]);
 
     if (VehicleData[i][cVehicle] != INVALID_VEHICLE_ID) {
+        CallLocalFunction("KajurVehStor_OnVehDestroy", "d", VehicleData[i][cVehicle]);
         if(IsValidVehicle(VehicleData[i][cVehicle]))
             DestroyVehicle(VehicleData[i][cVehicle]);
         
@@ -5193,37 +5194,72 @@ Dialog:CreateChar(playerid, response, listitem, inputtext[])
 {
     if (!response)
         return ShowCharacterMenu(playerid);
+
+    if (!AccountData[playerid][pLogged])
+        return KickEx(playerid);
+
+    new existingChars = 0;
+    for (new i = 0; i < MAX_CHARACTERS; i++) {
+        if (CharacterList[playerid][i][0] != EOS) existingChars++;
+    }
+    if (existingChars >= MAX_CHARACTERS)
+        return SendErrorMessage(playerid, "Slot karakter kamu sudah penuh (%d/%d).", existingChars, MAX_CHARACTERS), ShowCharacterMenu(playerid);
     
-    if (!IsValidRoleplayName(inputtext) || strlen(inputtext) <= 3) {
-        SendClientMessage(playerid, COLOR_WHITE, "Nama harus sesuai dengan aturan Roleplay, contoh: Eddison_Murphy, Paul_Raymond, Isbella_Charlotte");
-        return Dialog_Show(playerid, CreateChar, DIALOG_STYLE_INPUT, "Create Character", WHITE"Masukkan nama karakter, maksimal 24 karakter\n\nContoh: "YELLOW"Eddison_Murphy, Paul_Raymond, Isbella_Charlotte dan lainnya.", "Create", "Back");
+    if (!IsValidRoleplayName(inputtext) || strlen(inputtext) < 4 || strlen(inputtext) > 20 || strfind(inputtext, ".", true) != -1) {
+        SendClientMessage(playerid, COLOR_WHITE, "Nama harus sesuai aturan Roleplay (4-20 karakter, huruf & underscore), contoh: Eddison_Murphy");
+        return Dialog_Show(playerid, CreateChar, DIALOG_STYLE_INPUT, "Create Character", WHITE"Masukkan nama karakter (4-20 karakter)\n\nContoh: "YELLOW"Eddison_Murphy, Paul_Raymond, Isbella_Charlotte", "Create", "Back");
     }
 
-    mysql_tquery(g_iHandle, sprintf("SELECT * FROM `characters` WHERE `Character` = '%s' LIMIT 1;", inputtext), "OnCharacterCheck", "is", playerid, inputtext);
+    new q[160];
+    mysql_format(g_iHandle, q, sizeof(q), "SELECT `ID` FROM `characters` WHERE `Character` = '%e' LIMIT 1", inputtext);
+    mysql_tquery(g_iHandle, q, "OnCharacterCheck", "dds", playerid, g_MysqlRaceCheck[playerid], inputtext);
     return 1;
 }
 
-Function:OnCharacterCheck(playerid, charaname[]) 
+Function:OnCharacterCheck(playerid, raceCheck, charaname[]) 
 {
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid] || !AccountData[playerid][pLogged])
+        return 0;
+
     if (!cache_num_rows()) 
     {
-        new create_char[1024];
-
-        mysql_format(g_iHandle, create_char, sizeof(create_char), "INSERT INTO `characters` (`Username`, `password`, `salt`, `Character`, `CreateDate`) VALUES ('%s', '%s', '%s', '%s', '%i')", SQL_ReturnEscaped(AccountData[playerid][pUsername]), SQL_ReturnEscaped(AccountData[playerid][pPassword]), SQL_ReturnEscaped(AccountData[playerid][pSalt]), SQL_ReturnEscaped(charaname), gettime());
-        mysql_tquery(g_iHandle, create_char);
-
-        for (new i; i < MAX_CHARACTERS; i ++) if(CharacterList[playerid][i][0] == EOS) {
-            strcat(CharacterList[playerid][i], charaname);
-            break;
+        new existingChars = 0;
+        for (new i = 0; i < MAX_CHARACTERS; i++) {
+            if (CharacterList[playerid][i][0] != EOS) existingChars++;
         }
+        if (existingChars >= MAX_CHARACTERS)
+            return SendErrorMessage(playerid, "Slot karakter kamu sudah penuh (%d/%d).", existingChars, MAX_CHARACTERS), ShowCharacterMenu(playerid);
 
-        ShowCharacterMenu(playerid);
-        SendServerMessage(playerid, "Karakter baru telah dibuat, kami akan memuat ulang semua karaktermu.");
+        new create_char[512];
+        mysql_format(g_iHandle, create_char, sizeof(create_char),
+            "INSERT INTO `characters` (`Username`, `password`, `salt`, `Character`, `CreateDate`) VALUES ('%e', '%e', '%e', '%e', '%d')",
+            AccountData[playerid][pUsername], AccountData[playerid][pPassword], AccountData[playerid][pSalt], charaname, gettime());
+        mysql_tquery(g_iHandle, create_char, "OnCharacterCreated", "dds", playerid, g_MysqlRaceCheck[playerid], charaname);
         return 1;
     }
 
     SendClientMessage(playerid, COLOR_WHITE, "Nama tersebut sudah terpakai! Silahkan ganti nama yang lain.");
-    Dialog_Show(playerid, CreateChar, DIALOG_STYLE_INPUT, "Create Character", WHITE"Masukkan nama karakter, maksimal 24 karakter\n\nContoh: "YELLOW"Eddison_Murphy, Paul_Raymond, Isbella_Charlotte dan lainnya.", "Create", "Back");
+    Dialog_Show(playerid, CreateChar, DIALOG_STYLE_INPUT, "Create Character", WHITE"Masukkan nama karakter (4-20 karakter)\n\nContoh: "YELLOW"Eddison_Murphy, Paul_Raymond, Isbella_Charlotte", "Create", "Back");
+    return 1;
+}
+
+Function:OnCharacterCreated(playerid, raceCheck, charaname[])
+{
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid] || !AccountData[playerid][pLogged])
+        return 0;
+
+    if (cache_insert_id() <= 0) {
+        SendErrorMessage(playerid, "Gagal menyimpan karakter baru ke database. Silakan coba lagi.");
+        return Dialog_Show(playerid, CreateChar, DIALOG_STYLE_INPUT, "Create Character", WHITE"Masukkan nama karakter (4-20 karakter)\n\nContoh: "YELLOW"Eddison_Murphy, Paul_Raymond, Isbella_Charlotte", "Create", "Back");
+    }
+
+    for (new i = 0; i < MAX_CHARACTERS; i ++) if(CharacterList[playerid][i][0] == EOS) {
+        strcat(CharacterList[playerid][i], charaname, MAX_PLAYER_NAME + 1);
+        break;
+    }
+
+    ShowCharacterMenu(playerid);
+    SendServerMessage(playerid, "Karakter baru telah dibuat, kami akan memuat ulang semua karaktermu.");
     return 1;
 }
 
@@ -6127,7 +6163,8 @@ DropPlayerItem(playerid, itemid, quantity = 1)
     GetPlayerPos(playerid, x, y, z);
     GetPlayerFacingAngle(playerid, angle);
 
-    DropItem(string, ReturnName(playerid, 0), InventoryData[playerid][itemid][invModel], quantity, x, y, z - 0.9, GetPlayerInterior(playerid), GetPlayerVirtualWorld(playerid));
+    if (DropItem(string, ReturnName(playerid, 0), InventoryData[playerid][itemid][invModel], quantity, x, y, z - 0.9, GetPlayerInterior(playerid), GetPlayerVirtualWorld(playerid)) == -1)
+        return SendErrorMessage(playerid, "Terlalu banyak item di tanah, gagal menjatuhkan item!");
     Inventory_Remove(playerid, string, quantity);
 
     ApplyAnimation(playerid, "BOMBER", "BOM_Plant", 4.1, 0, 0, 0, 0, 0, 1);
@@ -7371,6 +7408,9 @@ Function:Vehicle_Load()
                 if(IsValidVehicle(VehicleData[id][cVehicle]))
                 {
                     cache_get_value_float(i, "Fuel", CoreVehicles[VehicleData[id][cVehicle]][vehFuel]);
+                }
+                if (VehicleData[id][cOwner] > 0) {
+                    CallLocalFunction("KajurGarkot_SyncVehStored", "d", id);
                 }
             }
             else printf("Can't loaded more vehicle, there is max of vehicles.");
@@ -9915,6 +9955,13 @@ Vehicle_Delete(carid)
         format(string, sizeof(string), "DELETE FROM `player_vehicles` WHERE `ID` = '%d'", VehicleData[carid][cID]);
         mysql_tquery(g_iHandle, string);
 
+        if (VehicleData[carid][cID] > 0) {
+            mysql_format(g_iHandle, string, sizeof(string), "DELETE FROM `kajur_veh_storage` WHERE `veh_db_id` = '%d'", VehicleData[carid][cID]);
+            mysql_tquery(g_iHandle, string);
+            mysql_format(g_iHandle, string, sizeof(string), "DELETE FROM `kajur_garkot_stored` WHERE `veh_sql_id` = '%d'", VehicleData[carid][cID]);
+            mysql_tquery(g_iHandle, string);
+        }
+
         for (new i = 0; i < MAX_GARAGE; i ++) if(GarageData[i][garageExists] && GarageData[i][garageID] == VehicleData[carid][cID]) {
             GarageData[i][garageInside] --;
             Garage_Sync(i);
@@ -12135,6 +12182,7 @@ stock Inventory_Add(playerid, item[], model, quantity = 1)
         if(itemid != -1)
         {
             InventoryData[playerid][itemid][invExists] = true;
+            InventoryData[playerid][itemid][invID] = 0;
             InventoryData[playerid][itemid][invModel] = model;
             InventoryData[playerid][itemid][invQuantity] = quantity;
 
@@ -12142,8 +12190,8 @@ stock Inventory_Add(playerid, item[], model, quantity = 1)
 
             if(strcmp(item, "Kunci Gubuk") != 0)
             {
-                format(string, sizeof(string), "INSERT INTO `inventory` (`ID`, `invItem`, `invModel`, `invQuantity`) VALUES('%d', '%s', '%d', '%d')", PlayerData[playerid][pID], item, model, quantity);
-                mysql_tquery(g_iHandle, string, "OnInventoryAdd", "dd", playerid, itemid);
+                mysql_format(g_iHandle, string, sizeof(string), "INSERT INTO `inventory` (`ID`, `invItem`, `invModel`, `invQuantity`) VALUES('%d', '%e', '%d', '%d')", PlayerData[playerid][pID], item, model, quantity);
+                mysql_tquery(g_iHandle, string, "OnInventoryAdd", "ddd", playerid, itemid, g_MysqlRaceCheck[playerid]);
             }
             CallLocalFunction("KajurItemNotif_Push", "dsddd", playerid, item, model, quantity, 1);
             return itemid;
@@ -12157,7 +12205,11 @@ stock Inventory_Add(playerid, item[], model, quantity = 1)
     }
     else
     {
-        format(string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` + %d WHERE `ID` = '%d' AND `invID` = '%d'", quantity, PlayerData[playerid][pID], InventoryData[playerid][itemid][invID]);
+        if (InventoryData[playerid][itemid][invID] > 0) {
+            mysql_format(g_iHandle, string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` + %d WHERE `ID` = '%d' AND `invID` = '%d'", quantity, PlayerData[playerid][pID], InventoryData[playerid][itemid][invID]);
+        } else {
+            mysql_format(g_iHandle, string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` + %d WHERE `ID` = '%d' AND `invItem` = '%e' LIMIT 1", quantity, PlayerData[playerid][pID], item);
+        }
         mysql_tquery(g_iHandle, string);
 
         InventoryData[playerid][itemid][invQuantity] += quantity;
@@ -12170,11 +12222,12 @@ stock Inventory_Remove(playerid, item[], quantity = 1)
 {
     new
         itemid = Inventory_GetItemID(playerid, item),
-        string[128];
+        string[192];
 
     if(itemid != -1)
     {
         new remModel = InventoryData[playerid][itemid][invModel];
+        new remSqlId = InventoryData[playerid][itemid][invID];
         new remQty = (quantity == -1 || quantity > InventoryData[playerid][itemid][invQuantity]) ? InventoryData[playerid][itemid][invQuantity] : quantity;
 
         if(InventoryData[playerid][itemid][invQuantity] > 0)
@@ -12184,20 +12237,32 @@ stock Inventory_Remove(playerid, item[], quantity = 1)
         if(quantity == -1 || InventoryData[playerid][itemid][invQuantity] < 1)
         {
             InventoryData[playerid][itemid][invExists] = false;
+            InventoryData[playerid][itemid][invID] = 0;
             InventoryData[playerid][itemid][invModel] = 0;
             InventoryData[playerid][itemid][invQuantity] = 0;
 
-            format(string, sizeof(string), "DELETE FROM `inventory` WHERE `ID` = '%d' AND `invID` = '%d'", PlayerData[playerid][pID], InventoryData[playerid][itemid][invID]);
+            if (remSqlId > 0) {
+                mysql_format(g_iHandle, string, sizeof(string), "DELETE FROM `inventory` WHERE `ID` = '%d' AND `invID` = '%d'", PlayerData[playerid][pID], remSqlId);
+            } else {
+                mysql_format(g_iHandle, string, sizeof(string), "DELETE FROM `inventory` WHERE `ID` = '%d' AND `invItem` = '%e' LIMIT 1", PlayerData[playerid][pID], item);
+            }
             mysql_tquery(g_iHandle, string);
         }
         else if(quantity != -1 && InventoryData[playerid][itemid][invQuantity] > 0)
         {
-            format(string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` - %d WHERE `ID` = '%d' AND `invID` = '%d'", quantity, PlayerData[playerid][pID], InventoryData[playerid][itemid][invID]);
+            if (remSqlId > 0) {
+                mysql_format(g_iHandle, string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` - %d WHERE `ID` = '%d' AND `invID` = '%d'", quantity, PlayerData[playerid][pID], remSqlId);
+            } else {
+                mysql_format(g_iHandle, string, sizeof(string), "UPDATE `inventory` SET `invQuantity` = `invQuantity` - %d WHERE `ID` = '%d' AND `invItem` = '%e' LIMIT 1", quantity, PlayerData[playerid][pID], item);
+            }
             mysql_tquery(g_iHandle, string);
         }
         if(remQty > 0)
         {
             CallLocalFunction("KajurItemNotif_Push", "dsddd", playerid, item, remModel, remQty, 0);
+        }
+        if (!strcmp(item, "Portable Radio", true) && Inventory_Count(playerid, "Portable Radio") <= 0) {
+            CallLocalFunction("GLRadio_OnItemRemoved", "d", playerid);
         }
         return 1;
     }
@@ -13091,10 +13156,15 @@ SetDefaultSpawn(playerid)
     // }
     if(PlayerData[playerid][pSpawnPoint] == 2)
     {
-        SetPlayerPosEx(playerid, PlayerData[playerid][pPos][0], PlayerData[playerid][pPos][1], PlayerData[playerid][pPos][2], 5000);
-        SetPlayerFacingAngle(playerid, PlayerData[playerid][pPos][3]);
-        SetPlayerInterior(playerid, PlayerData[playerid][pInterior]);
-        SetPlayerVirtualWorld(playerid, PlayerData[playerid][pWorld]);
+        if (PlayerData[playerid][pPos][0] == 0.0 && PlayerData[playerid][pPos][1] == 0.0 && PlayerData[playerid][pPos][2] == 0.0) {
+            SetPlayerPosEx(playerid, 1642.2000, -2238.5000, 13.4900);
+            SetPlayerFacingAngle(playerid, 180.0);
+        } else {
+            SetPlayerPosEx(playerid, PlayerData[playerid][pPos][0], PlayerData[playerid][pPos][1], PlayerData[playerid][pPos][2], 5000);
+            SetPlayerFacingAngle(playerid, PlayerData[playerid][pPos][3]);
+            SetPlayerInterior(playerid, PlayerData[playerid][pInterior]);
+            SetPlayerVirtualWorld(playerid, PlayerData[playerid][pWorld]);
+        }
     }
 
     SetCameraBehindPlayer(playerid);
@@ -13955,7 +14025,7 @@ static SendRadioMessage(frequency, color, const str[], {Float,_}:...)
         #emit SCTRL 4
 
         foreach (new i : Player) {
-            if(Inventory_HasItem(i, "Portable Radio") && PlayerData[i][pChannel] == frequency && CallLocalFunction("GLRadio_IsReceivingActive", "d", i)) {
+            if((Inventory_HasItem(i, "Portable Radio") || PlayerData[i][pFaction] != -1) && CallLocalFunction("GLRadio_IsReceivingFreq", "dd", i, frequency)) {
                 if (PlayerData[i][pLiveMode]) SendClientMessage(i, color, sprintf("[RADIO] %s", string));
                 else SendClientMessage(i, color, sprintf("[RADIO:%d] %s", frequency, string));
             }
@@ -13967,7 +14037,7 @@ static SendRadioMessage(frequency, color, const str[], {Float,_}:...)
         return 1;
     }
     foreach (new i : Player) {
-        if(Inventory_HasItem(i, "Portable Radio") && PlayerData[i][pChannel] == frequency && CallLocalFunction("GLRadio_IsReceivingActive", "d", i)) {
+        if((Inventory_HasItem(i, "Portable Radio") || PlayerData[i][pFaction] != -1) && CallLocalFunction("GLRadio_IsReceivingFreq", "dd", i, frequency)) {
             if (PlayerData[i][pLiveMode]) SendClientMessage(i, color, sprintf("[RADIO] %s", str));
             else SendClientMessage(i, color, sprintf("[RADIO:%d] %s", frequency, str));
         }
@@ -15445,7 +15515,7 @@ ResetStatistics(playerid)
     for (new i = 0; i < 6; i ++) {
         PlayerData[playerid][pAuto][i] = 0;
     }
-    PlayerData[playerid][pHUD] = 1;
+    PlayerData[playerid][pHUD] = 4;
     PlayerData[playerid][pMaskID] = random(90000) + 10000;
     PlayerData[playerid][pRekening] = 0;
     PlayerData[playerid][pCapacity] = 18;
@@ -16573,7 +16643,7 @@ Function:OnPlayerUseInvItem(playerid, itemid, name[])
             SetTimerEx("RemoveAttachedObject", 3000, false, "dd", playerid, WEAPON_SLOT);
         }
         SetPlayerHunger(playerid, PlayerData[playerid][pHunger]+5);
-        Inventory_Remove(playerid, "Orange", 2);
+        Inventory_Remove(playerid, "Orange", 1);
         ApplyAnimation(playerid, "FOOD", "EAT_Burger", 4.1, 0, 0, 0, 0, 0, 1);
         SendServerMessage(playerid, "You have takes a orange and eats it!");
     }
@@ -16587,7 +16657,7 @@ Function:OnPlayerUseInvItem(playerid, itemid, name[])
             SetTimerEx("RemoveAttachedObject", 3000, false, "dd", playerid, WEAPON_SLOT);
         }
         SetPlayerHunger(playerid, PlayerData[playerid][pHunger]+5);
-        Inventory_Remove(playerid, "Tomato", 2);
+        Inventory_Remove(playerid, "Tomato", 1);
         ApplyAnimation(playerid, "FOOD", "EAT_Burger", 4.1, 0, 0, 0, 0, 0, 1);
         SendServerMessage(playerid, "You have takes a tomato and eats it!");
     }
@@ -16787,7 +16857,7 @@ Function:OnPlayerUseInvItem(playerid, itemid, name[])
         ApplyAnimation(playerid, "VENDING", "VEND_Drink2_P", 4.1, 0, 0, 0, 0, 0, 1);
         SendServerMessage(playerid, "Kamu meminum sekaleng Sprunk dingin (+35%% Haus/Energi).");
     }
-    else if(!strcmp(name, "Bottle of Water", true))
+    else if(!strcmp(name, "Bottle of Water", true) || !strcmp(name, "Water", true))
     {
         if(PlayerData[playerid][pEnergy] > 90)
             return SendErrorMessage(playerid, "You are not thirsty right now.");
@@ -16798,7 +16868,7 @@ Function:OnPlayerUseInvItem(playerid, itemid, name[])
             SetTimerEx("RemoveAttachedObject", 3000, false, "dd", playerid, WEAPON_SLOT);
         }
         SetPlayerEnergy(playerid, PlayerData[playerid][pEnergy]+10);
-        Inventory_Remove(playerid, "Bottle of Water");
+        Inventory_Remove(playerid, name);
         ApplyAnimation(playerid, "VENDING", "VEND_Drink2_P", 4.1, 0, 0, 0, 0, 0, 1);
         SendServerMessage(playerid, "You have takes a bottle of water and drinks it!");
     }
@@ -16863,6 +16933,45 @@ Function:OnPlayerUseInvItem(playerid, itemid, name[])
     else if(!strcmp(name, "Pot Bunga", true))
     {
         CallLocalFunction("KajurPot_Plant", "d", playerid);
+    }
+    else if(!strcmp(name, "Medkit", true))
+    {
+        if (PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1)
+            return SendErrorMessage(playerid, "Kamu tidak bisa menggunakan Medkit saat sekarat/di RS.");
+        new Float:hp;
+        GetPlayerHealth(playerid, hp);
+        if (hp >= 99.0)
+            return SendErrorMessage(playerid, "Darah kamu sudah penuh!");
+        hp += 40.0;
+        if (hp > 100.0) hp = 100.0;
+        SetPlayerHealth(playerid, hp);
+        Inventory_Remove(playerid, "Medkit", 1);
+        ApplyAnimation(playerid, "BOMBER", "BOM_Plant", 4.1, 0, 0, 0, 0, 0, 1);
+        SendCustomMessage(playerid, "MEDKIT", "Darah pulih +40 HP menggunakan Medkit.");
+    }
+    else if(!strcmp(name, "Mask", true))
+    {
+        cmd_mask(playerid, "\1");
+    }
+    else if(!strcmp(name, "Lockpick", true))
+    {
+        SendCustomMessage(playerid, "LOCKPICK", "Gunakan /bobolatm di dekat mesin ATM atau dekati target pembobolan.");
+    }
+    else if(!strcmp(name, "Fake Plate", true))
+    {
+        SendCustomMessage(playerid, "FAKE PLATE", "Berdiri dekat mobil lalu ketik /pasangplatpalsu atau lewat bagasi.");
+    }
+    else if(!strcmp(name, "PhoneCredits", true))
+    {
+        SendCustomMessage(playerid, "PULSA HP", "Sisa pulsa kamu: %d poin (otomatis terpakai saat telepon).", Inventory_Count(playerid, "PhoneCredits"));
+    }
+    else if(!strcmp(name, "GL Tablet", true))
+    {
+        CallLocalFunction("KajurTab_Open", "dd", playerid, 0);
+    }
+    else
+    {
+        SendCustomMessage(playerid, "ITEM", "Item %s digunakan sesuai aksi/lokasi terkait (panen, toll, atau crafting).", name);
     }
     return 1;
 }
@@ -17336,6 +17445,11 @@ Function:OnQueryFinished(extraid, threadid, race_check)
                     }
                 }
             }
+            else
+            {
+                SendErrorMessage(extraid, "Data karakter tidak ditemukan di database! Silakan buat karakter baru.");
+                ShowCharacterMenu(extraid);
+            }
         }
         case THREAD_VERIFY_PASS:
         {
@@ -17784,15 +17898,23 @@ Function:OnHouseStructureCreated(id, houseid) {
     return 1;
 }
 
-Function:OnContactAdd(playerid, id)
+Function:OnContactAdd(playerid, id, raceCheck)
 {
-    ContactData[playerid][id][contactID] = cache_insert_id();
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid])
+        return 0;
+    if (id >= 0 && id < MAX_CONTACTS && ContactData[playerid][id][contactExists]) {
+        ContactData[playerid][id][contactID] = cache_insert_id();
+    }
     return 1;
 }
 
-Function:OnInventoryAdd(playerid, itemid)
+Function:OnInventoryAdd(playerid, itemid, raceCheck)
 {
-    InventoryData[playerid][itemid][invID] = cache_insert_id();
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid])
+        return 0;
+    if (itemid >= 0 && itemid < MAX_INVENTORY && InventoryData[playerid][itemid][invExists]) {
+        InventoryData[playerid][itemid][invID] = cache_insert_id();
+    }
     return 1;
 }
 
@@ -17933,6 +18055,7 @@ Function:OnPlayerCarCreated(carid)
 
     VehicleData[carid][cID] = cache_insert_id();
     Vehicle_Save(carid);
+    CallLocalFunction("KajurGarkot_OnCarCreated", "d", carid);
 
     return 1;
 }
@@ -24735,6 +24858,11 @@ public OnPlayerCommandReceived(playerid, cmdtext[])
     if(!SQL_IsCharacterLogged(playerid) || !SQL_IsLogged(playerid) || (PlayerData[playerid][pKilled] > 0))
         return 0;
 
+    if (!PlayerData[playerid][pCreated]) {
+        SendErrorMessage(playerid, "Selesaikan pembuatan karakter terlebih dahulu!");
+        return 0;
+    }
+
     if (g_KajurSpawnUIOpen[playerid] && !IsPlayerSpawned(playerid)) {
         SendErrorMessage(playerid, "Pilih lokasi spawn terlebih dahulu!");
         return 0;
@@ -26856,10 +26984,18 @@ Function:checkMaskNumber(playerid, maskid, race_check) {
     return 1;
 }
 
-Function:checkBankAccount(playerid, rekening) {
+Function:checkBankAccount(playerid, rekening, raceCheck) {
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid] || !SQL_IsCharacterLogged(playerid))
+        return 0;
+
     if (!cache_num_rows()) {
+        if (GetMoney(playerid) < 50) {
+            PlayerData[playerid][pRekening] = 0;
+            return SendErrorMessage(playerid, "Uang kamu tidak mencukupi ($50) untuk membuat rekening!");
+        }
         PlayerData[playerid][pRekening] = rekening;
         GiveMoney(playerid, -50);
+        SQL_SaveCharacter(playerid);
         SendCustomMessage(playerid, "BANK", "You has registered a new bank account, your bank account is: "YELLOW"%d", PlayerData[playerid][pRekening]);
     } else {
         SendErrorMessage(playerid, "This account bank number has already owned by other players, please retype by using '"YELLOW"/newrek"WHITE"'");
@@ -26952,22 +27088,29 @@ Dialog:ClaimInsurance(playerid, response, listitem, inputtext[])
 {
     if(response)
     {
-        if (PlayerData[playerid][pVipTime] > 0 && PlayerData[playerid][pVip] == 3) {
-            if(Vehicle_GetCount(playerid) >= MAX_PLAYER_VEHICLE+1)
-                return SendErrorMessage(playerid, "You are already owns the maximum amount of cars.");
-        } else if (PlayerData[playerid][pVipTime] > 0 && PlayerData[playerid][pVip] == 4) {
-            if(Vehicle_GetCount(playerid) >= MAX_PLAYER_VEHICLE+2)
-                return SendErrorMessage(playerid, "You are already owns the maximum amount of cars.");
-        } else {
-            if(Vehicle_GetCount(playerid) >= MAX_PLAYER_VEHICLE)
-                return SendErrorMessage(playerid, "You are already owns the maximum amount of cars.");
-        }
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerInRangeOfPoint(playerid, 5.0, 1401.81, -21.20, 1001.00))
+            return SendErrorMessage(playerid, "Kamu tidak berada di dekat konter Asuransi!");
+
+        new maxVeh = MAX_PLAYER_VEHICLE;
+        if (PlayerData[playerid][pVip] == 4 || (PlayerData[playerid][pVipTime] > gettime() && PlayerData[playerid][pVip] == 4)) maxVeh = MAX_PLAYER_VEHICLE + 2;
+        else if (PlayerData[playerid][pVipTime] > gettime() && PlayerData[playerid][pVip] == 3) maxVeh = MAX_PLAYER_VEHICLE + 1;
+
+        if(Vehicle_GetCount(playerid) >= maxVeh)
+            return SendErrorMessage(playerid, "You are already owns the maximum amount of cars.");
+
+        if (listitem < 0 || listitem >= sizeof(ListedVehicles[]))
+            return SendErrorMessage(playerid, "Pilihan kendaraan tidak valid.");
 
         new vehIndex = ListedVehicles[playerid][listitem],
             idx = random(sizeof(insuranceSpawn));
 
+        if (vehIndex < 0 || vehIndex >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, vehIndex) || !Vehicle_IsOwner(playerid, vehIndex) || !VehicleData[vehIndex][cInsideInsurance])
+            return SendErrorMessage(playerid, "Kendaraan ini tidak valid atau sudah dikeluarkan dari asuransi.");
+
         if(AccountData[playerid][pAdmin] < 4 && VehicleData[vehIndex][cInsuranceTime] > gettime()) 
             return SendErrorMessage(playerid, "Can't claim this vehicle now.");
+
+        new bool:fromFreeSweep = (CallLocalFunction("AK_ConsumeFreeSweep", "d", vehIndex) != 0);
 
         VehicleData[vehIndex][cInsuranceTime] = 0;
         VehicleData[vehIndex][cInsideInsurance] = 0;
@@ -26978,7 +27121,11 @@ Dialog:ClaimInsurance(playerid, response, listitem, inputtext[])
         VehicleData[vehIndex][cPos][3] = insuranceSpawn[idx][3];
 
         Vehicle_Spawn(vehIndex);
-        RepairVeh(VehicleData[vehIndex][cVehicle]);
+
+        if (!fromFreeSweep) {
+            RepairVeh(VehicleData[vehIndex][cVehicle]);
+            CoreVehicles[VehicleData[vehIndex][cVehicle]][vehFuel] = 100.0;
+        }
 
         if (IsABoat(VehicleData[vehIndex][cVehicle])) {
             VehicleData[vehIndex][cPos][0] = 2967.522;
@@ -26988,7 +27135,6 @@ Dialog:ClaimInsurance(playerid, response, listitem, inputtext[])
             SetVehiclePos(VehicleData[vehIndex][cVehicle], VehicleData[vehIndex][cPos][0], VehicleData[vehIndex][cPos][1], VehicleData[vehIndex][cPos][2]);
             SetVehicleZAngle(VehicleData[vehIndex][cVehicle], VehicleData[vehIndex][cPos][3]);
         }
-        CoreVehicles[VehicleData[vehIndex][cVehicle]][vehFuel] = 100.0;
         Vehicle_Save(vehIndex);
 
         SendServerMessage(playerid, "Kendaraan dari asuransi telah di keluarkan!, lain kali untuk berhati-hati dalam berkendara.");
@@ -27000,23 +27146,27 @@ Dialog:BuyInsurance(playerid, response, listitem, inputtext[])
 {
     if(response)
     {
-        new 
-            vehIndex = ListedVehicles[playerid][listitem]
-        ;
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerInRangeOfPoint(playerid, 5.0, 1401.81, -21.20, 1001.00))
+            return SendErrorMessage(playerid, "Kamu tidak berada di dekat konter Asuransi!");
+
+        if (listitem < 0 || listitem >= sizeof(ListedVehicles[]))
+            return SendErrorMessage(playerid, "Pilihan kendaraan tidak valid.");
+
+        new vehIndex = ListedVehicles[playerid][listitem];
+        if (vehIndex < 0 || vehIndex >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, vehIndex) || !Vehicle_IsOwner(playerid, vehIndex))
+            return SendErrorMessage(playerid, "Kendaraan tidak valid atau bukan milikmu.");
 
         if(GetMoney(playerid) < 300)
             return SendErrorMessage(playerid, "Uang anda tidak mencukupi.");
 
-        if(VehicleData[vehIndex][cInsurance] == 3)
+        if(VehicleData[vehIndex][cInsurance] >= 3)
             return SendErrorMessage(playerid, "Kendaraan ini sudah mencapai batas maksimal asuransi!");
 
         VehicleData[vehIndex][cInsurance]++;
         GiveMoney(playerid, -300);
-        new vehname[32];
 
-        GetVehicleNameByVehicle(VehicleData[vehIndex][cVehicle], vehname);
         Vehicle_Save(vehIndex);
-        SendServerMessage(playerid, "Asuransi kendaraan "CYAN"%s "WHITE"telah di tambahkan, dan anda membayar "GREEN"%s "WHITE"untuk ini.", vehname, FormatNumber(300));
+        SendServerMessage(playerid, "Asuransi kendaraan "CYAN"%s "WHITE"telah di tambahkan, dan anda membayar "GREEN"%s "WHITE"untuk ini.", GetVehicleNameByModel(VehicleData[vehIndex][cModel]), FormatNumber(300));
     }
     return 1;
 }
@@ -30227,12 +30377,7 @@ CMD:respawn(playerid, params[])
     return 1;
 }
 CMD:modal(playerid, params[]) {
-    if (PlayerData[playerid][pModalPertama] > 0)
-        return SendErrorMessage(playerid, "You cannot use again this command!");
-
-    PlayerData[playerid][pModalPertama] = 1;
-    GiveMoney(playerid, 2000);
-    SendCustomMessage(playerid, "STATERPACK", "You've been claimed the staterpack, and you got "GREEN"%s "WHITE"on your hand.", FormatNumber(2000));
+    SendServerMessage(playerid, "Command /modal sudah digantikan oleh /starterpack! Ketik "YELLOW"/starterpack"WHITE" untuk klaim paket warga baru.");
     return 1;
 }
 // CMD:migraindong(playerid, params[])
@@ -32478,7 +32623,7 @@ CMD:buycar(playerid, params[])
             PlayerData[playerid][pDealerEdit] = id;
 
             mysql_format(g_iHandle, query, sizeof(query), "SELECT * FROM `dealervehicle` WHERE Dealer='%d'", DealershipData[id][dID]);
-            mysql_tquery(g_iHandle, query, "LoadDealerVehicles", "d", playerid);
+            mysql_tquery(g_iHandle, query, "LoadDealerVehicles", "dd", playerid, g_MysqlRaceCheck[playerid]);
         } else {
             if(DealershipData[id][dLock]) 
                 return SendErrorMessage(playerid, "This dealer is locked.");
@@ -32489,15 +32634,16 @@ CMD:buycar(playerid, params[])
             PlayerData[playerid][pDealerEdit] = id;
 
             mysql_format(g_iHandle, query, sizeof(query), "SELECT * FROM `dealervehicle` WHERE Dealer='%d'", DealershipData[id][dID]);
-            mysql_tquery(g_iHandle, query, "LoadDealerVehicles", "d", playerid);
+            mysql_tquery(g_iHandle, query, "LoadDealerVehicles", "dd", playerid, g_MysqlRaceCheck[playerid]);
         }
     }
     else SendErrorMessage(playerid, "You're not in near dealership.");
     return 1;
 }
 
-Function:LoadDealerVehicles(playerid)
+Function:LoadDealerVehicles(playerid, raceCheck)
 {
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid]) return 0;
     if(!cache_num_rows()) return SendErrorMessage(playerid, "There is no vehicle on this dealer.");
 
     if (CallLocalFunction("KajurShow_OpenFromCache", "d", playerid))
@@ -32953,7 +33099,7 @@ CMD:buy(playerid, params[])
     }
     else if((id = Business_Inside(playerid)) != -1)
     {
-        if(BusinessData[id][bizLocked] != 0 || !BusinessData[id][bizOwner])
+        if(BusinessData[id][bizLocked] != 0 || BusinessData[id][bizSeal])
             return SendErrorMessage(playerid, "This business is closed!");
 
         if(BusinessData[id][bizType] == 5) {
@@ -36076,8 +36222,8 @@ CMD:newrek(playerid, params[]) {
         return SendErrorMessage(playerid, "You need $50 to registering a bank account.");
 
     if (!PlayerData[playerid][pRekening]) {
-        PlayerData[playerid][pRekening] = random(9000000) + 1000000;
-        mysql_tquery(g_iHandle, sprintf("SELECT `Rekening` FROM `characters` WHERE `Rekening`='%d'", PlayerData[playerid][pRekening]), "checkBankAccount", "dd", playerid, PlayerData[playerid][pRekening]);
+        new rek = random(9000000) + 1000000;
+        mysql_tquery(g_iHandle, sprintf("SELECT `Rekening` FROM `characters` WHERE `Rekening`='%d'", rek), "checkBankAccount", "ddd", playerid, rek, g_MysqlRaceCheck[playerid]);
     } else SendErrorMessage(playerid, "You're already have a bank account.");
     return 1;
 }
@@ -46751,14 +46897,19 @@ CMD:helmet(playerid,params[])
 
 CMD:seatbelt(playerid,params[])
 {
-    if(IsPlayerInAnyVehicle(playerid) && Seatbelt{playerid} == 0 && !IsABike(GetPlayerVehicleID(playerid)))
+    if (!IsPlayerInAnyVehicle(playerid))
+        return SendErrorMessage(playerid, "Kamu harus berada di dalam kendaraan!");
+    if (IsABike(GetPlayerVehicleID(playerid)))
+        return SendErrorMessage(playerid, "Sepeda / motor tidak memiliki sabuk pengaman (gunakan /helmet).");
+
+    if(Seatbelt{playerid} == 0)
     {
         Seatbelt{playerid} = 1;
         SetPlayerAttachedObject(playerid, JOB_SLOT, 18634, 7,0.000000, 0.100000, 0.350000, -35.224993, 45.215000, 1.500000, 5.000000, 1.500000, 1.500000);
         SendClientMessage(playerid, COLOR_GREEN, "You have put on your seatbelt. This will supress the impact of a crash.");
-        cmd_ame(playerid, "reaches for their seatbelt, and takes it off");
+        cmd_ame(playerid, "reaches for their seatbelt, and buckles it");
     }
-    else if(IsPlayerInAnyVehicle(playerid) && Seatbelt{playerid} == 1 && !IsABike(GetPlayerVehicleID(playerid)))
+    else
     {
         Seatbelt{playerid} = 0;
         SendClientMessage(playerid, COLOR_GREEN, "You have taken off your seatbelt. You will no longer be protected from crashes.");
@@ -47823,7 +47974,12 @@ Dialog:SellFish(playerid, response, listitem, inputtext[])
 {
     if(response)
     {
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerInRangeOfPoint(playerid, 4.0, 1357.1354, 1340.3186, 10.8862))
+            return SendErrorMessage(playerid, "Kamu harus berada di konter penjualan ikan!");
+
         new reward = GetPVarInt(playerid, "TotalPrice");
+        DeletePVar(playerid, "TotalPrice");
+        if (reward < 1) return 1;
 
         SendCustomMessage(playerid, "SELLFISH", "Sukses menjual semua ikan dan anda mendapat "YELLOW"%s "WHITE"dari hasil penjualan.", FormatNumber(reward));
         
@@ -47844,10 +48000,12 @@ Dialog:BuyBait(playerid, response, listitem, inputtext[])
 {
     if(response)
     {
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerInRangeOfPoint(playerid, 4.0, 1359.2423, 1340.3364, 10.8862))
+            return SendErrorMessage(playerid, "Kamu tidak berada di Fish Store!");
+
         new value = strval(inputtext);
-        
-        if(value < 1) 
-            return Dialog_Show(playerid, BuyBait, DIALOG_STYLE_INPUT, "Buy Bait", WHITE"Berapa banyak umpan yang akan anda beli?\nAnda akan mendapatkan "YELLOW"dua umpan/"GREEN"$1.\n"WHITE"Masukkan jumlah uang untuk membeli:", "Buy", "Close");
+        if(isnull(inputtext) || !IsNumeric(inputtext) || value < 1 || value > 500) 
+            return Dialog_Show(playerid, BuyBait, DIALOG_STYLE_INPUT, "Buy Bait", WHITE"Berapa banyak umpan yang akan anda beli?\nAnda akan mendapatkan "YELLOW"dua umpan/"GREEN"$1.\n"WHITE"Masukkan jumlah uang (1-500):", "Buy", "Close");
 
         if(value > GetMoney(playerid)) 
             return ShowPlayerFooter(playerid, "~r~ ERROR: ~w~Uang anda tidak mencukupi.");
@@ -47855,8 +48013,10 @@ Dialog:BuyBait(playerid, response, listitem, inputtext[])
         if(Inventory_Count(playerid, "Bait")+(value*2) > Inventory_MaxCount("Bait")) 
             return Dialog_Show(playerid, BuyBait, DIALOG_STYLE_INPUT, "Buy Bait", WHITE"Berapa banyak umpan yang akan anda beli?\nAnda akan mendapatkan "YELLOW"dua umpan/"GREEN"$1.\n"WHITE"Masukkan jumlah uang untuk membeli:\n\nHINT: Anda hanya dapat membeli dengan uang "GREEN"%s.", "Buy", "Close", FormatNumber(floatround((Inventory_MaxCount("Bait")-Inventory_Count(playerid, "Bait"))/2)));
 
+        if(Inventory_Add(playerid, "Bait", 19630, (value*2)) == -1)
+            return SendErrorMessage(playerid, "Tas kamu tidak mencukupi untuk umpan ini.");
+
         GiveMoney(playerid, -value);
-        Inventory_Add(playerid, "Bait", 19630, (value*2));
 
         SendServerMessage(playerid, "Anda telah membeli "YELLOW"%d umpan "WHITE"dengan harga "GREEN"%s "WHITE"(total umpamu: "YELLOW"%d"WHITE").", (value*2), FormatNumber(value), Inventory_Count(playerid, "Bait"));
     }
@@ -48413,18 +48573,7 @@ Dialog:ExecuteQuery(playerid, response, listitem, inputtext[])
     if (CheckAdmin(playerid, 9))
         return 0;
 
-    if(response)
-    {
-        if(isnull(inputtext))
-            return Dialog_Show(playerid, ExecuteQuery, DIALOG_STYLE_INPUT, "Execute Query", "Please specify the MySQL query to execute below:", "Execute", "Back");
-
-        if(strfind(inputtext, "DELETE", true) != -1 || strfind(inputtext, "DROP", true) != -1)
-            return Dialog_Show(playerid, ExecuteQuery, DIALOG_STYLE_INPUT, "Execute Query", "Error: You can't execute \"DROP\" or \"DELETE\" queries.\n\nPlease specify the MySQL query to execute below:", "Execute", "Back");
-
-        PlayerData[playerid][pExecute] = 1;
-        mysql_tquery(g_iHandle, inputtext, "OnQueryExecute", "ds", playerid, inputtext);
-    }
-    else cmd_panel(playerid, "\1");
+    SendErrorMessage(playerid, "Raw SQL execution dari dalam game dinonaktifkan demi keamanan server.");
     return 1;
 }
 
@@ -48634,26 +48783,33 @@ Dialog:GiveItem(playerid, response, listitem, inputtext[])
 
 Dialog:GiveQuantity(playerid, response, listitem, inputtext[])
 {
-    if(response && PlayerData[playerid][pGiveItem] != INVALID_PLAYER_ID)
-    {
-        new
-            userid = PlayerData[playerid][pGiveItem],
-            itemid = PlayerData[playerid][pInventoryItem],
-            string[32];
+    new userid = PlayerData[playerid][pGiveItem];
+    PlayerData[playerid][pGiveItem] = INVALID_PLAYER_ID;
 
+    if(response && userid != INVALID_PLAYER_ID)
+    {
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerConnected(userid) || !SQL_IsCharacterLogged(userid) || !IsPlayerNearPlayer(playerid, userid, 6.0))
+            return SendErrorMessage(playerid, "Player tujuan sudah pergi atau terlalu jauh.");
+
+        new itemid = PlayerData[playerid][pInventoryItem];
+        if (itemid < 0 || itemid >= MAX_INVENTORY || !InventoryData[playerid][itemid][invExists])
+            return SendErrorMessage(playerid, "Item tidak ditemukan di inventory.");
+
+        new string[32];
         strunpack(string, InventoryData[playerid][itemid][invItem]);
 
-        if(isnull(inputtext))
-            return Dialog_Show(playerid, GiveQuantity, DIALOG_STYLE_INPUT, "Give Item", "Item: %s (Quantity: %d)\n\nPlease enter the amount of this item you wish to give %s:", "Give", "Cancel", string, InventoryData[playerid][itemid][invQuantity], ReturnName(userid, 0));
+        if(isnull(inputtext) || !IsNumeric(inputtext))
+            return PlayerData[playerid][pGiveItem] = userid, Dialog_Show(playerid, GiveQuantity, DIALOG_STYLE_INPUT, "Give Item", "Item: %s (Quantity: %d)\n\nPlease enter the amount of this item you wish to give %s:", "Give", "Cancel", string, InventoryData[playerid][itemid][invQuantity], ReturnName(userid, 0));
 
-        if(strval(inputtext) < 1 || strval(inputtext) > InventoryData[playerid][itemid][invQuantity])
-            return  Dialog_Show(playerid, GiveQuantity, DIALOG_STYLE_INPUT, "Give Item", "Error: You don't have that much.\n\nItem: %s (Quantity: %d)\n\nPlease enter the amount of this item you wish to give %s:", "Give", "Cancel", string, InventoryData[playerid][itemid][invQuantity], ReturnName(userid, 0));
+        new amt = strval(inputtext);
+        if(amt < 1 || amt > InventoryData[playerid][itemid][invQuantity])
+            return PlayerData[playerid][pGiveItem] = userid, Dialog_Show(playerid, GiveQuantity, DIALOG_STYLE_INPUT, "Give Item", "Error: You don't have that much.\n\nItem: %s (Quantity: %d)\n\nPlease enter the amount of this item you wish to give %s:", "Give", "Cancel", string, InventoryData[playerid][itemid][invQuantity], ReturnName(userid, 0));
 
         for (new i = 0; i < sizeof(g_aInventoryItems); i ++) if(!strcmp(g_aInventoryItems[i][e_InventoryItem], string, true)) {
-            if((Inventory_Count(userid, g_aInventoryItems[i][e_InventoryItem])+strval(inputtext)) > g_aInventoryItems[i][e_InventoryMax]) return SendErrorMessage(playerid, "You can give only %d %s.", (g_aInventoryItems[i][e_InventoryMax]-Inventory_Count(userid, g_aInventoryItems[i][e_InventoryItem])), g_aInventoryItems[i][e_InventoryItem]);
+            if((Inventory_Count(userid, g_aInventoryItems[i][e_InventoryItem]) + amt) > g_aInventoryItems[i][e_InventoryMax]) return SendErrorMessage(playerid, "You can give only %d %s.", (g_aInventoryItems[i][e_InventoryMax]-Inventory_Count(userid, g_aInventoryItems[i][e_InventoryItem])), g_aInventoryItems[i][e_InventoryItem]);
         }
 
-        new id = Inventory_Add(userid, string, InventoryData[playerid][itemid][invModel], strval(inputtext));
+        new id = Inventory_Add(userid, string, InventoryData[playerid][itemid][invModel], amt);
 
         if(id == -1)
             return SendErrorMessage(playerid, "That player doesn't have anymore inventory slots.");
@@ -48661,8 +48817,8 @@ Dialog:GiveQuantity(playerid, response, listitem, inputtext[])
         SendNearbyMessage(playerid, 15.0, X11_PLUM, "* %s takes out a \"%s\" and gives it to %s.", ReturnName(playerid, 0, 1), string, ReturnName(userid, 0, 1));
         SendServerMessage(userid, "%s has given you \"%s\" (added to inventory).", ReturnName(playerid, 0), string);
 
-        Inventory_Remove(playerid, string, strval(inputtext));
-        Log_Write("logs/give_log.txt", "[%s] %s (%s) has given %d %s to %s (%s).", ReturnDate(), ReturnName(playerid, 0), AccountData[playerid][pIP], strval(inputtext), string, ReturnName(userid, 0), AccountData[userid][pIP]);
+        Inventory_Remove(playerid, string, amt);
+        Log_Write("logs/give_log.txt", "[%s] %s (%s) has given %d %s to %s (%s).", ReturnDate(), ReturnName(playerid, 0), AccountData[playerid][pIP], amt, string, ReturnName(userid, 0), AccountData[userid][pIP]);
     }
     return 1;
 }
@@ -49609,17 +49765,20 @@ Dialog:FindBusiness(playerid, response, listitem, inputtext[])
 
 Dialog:TrackBusiness(playerid, response, listitem, inputtext[])
 {
+    new bool:isFurn = (GetPVarInt(playerid, "findFurnitureStore") != 0);
+    DeletePVar(playerid, "findFurnitureStore");
     if(response)
     {
         new bizid = strval(inputtext);
-        if (GetPVarInt(playerid, "findFurnitureStore")) {
+        if (isFurn) {
+            if (!Iter_Contains(FurnStore, bizid)) return SendErrorMessage(playerid, "Toko furniture tidak ditemukan.");
             SetPlayerWaypoint(playerid, storeData[bizid][storeName], storeData[bizid][storePos][0], storeData[bizid][storePos][1], storeData[bizid][storePos][2]);
-            SendServerMessage(playerid, "Waypoint set to closest %s (marked on radar).", inputtext);
-            DeletePVar(playerid, "findFurnitureStore");
+            SendServerMessage(playerid, "Waypoint set to closest %s (marked on radar).", storeData[bizid][storeName]);
             return 1;
         }
+        if (bizid < 0 || bizid >= MAX_BUSINESSES || !BusinessData[bizid][bizExists]) return SendErrorMessage(playerid, "Bisnis tidak ditemukan.");
         SetPlayerWaypoint(playerid, BusinessData[bizid][bizName], BusinessData[bizid][bizPos][0], BusinessData[bizid][bizPos][1], BusinessData[bizid][bizPos][2]);
-        SendServerMessage(playerid, "Waypoint set to closest %s (marked on radar).", inputtext);
+        SendServerMessage(playerid, "Waypoint set to closest %s (marked on radar).", BusinessData[bizid][bizName]);
     }
     else cmd_gps(playerid, "\1");
     return 1;
@@ -50730,8 +50889,8 @@ Dialog:EnterNumber(playerid, response, listitem, inputtext[])
 
                 format(ContactData[playerid][i][contactName], 32, name);
 
-                format(string, sizeof(string), "INSERT INTO `contacts` (`ID`, `contactName`, `contactNumber`) VALUES('%d', '%s', '%d')", PlayerData[playerid][pID], SQL_ReturnEscaped(name), ContactData[playerid][i][contactNumber]);
-                mysql_tquery(g_iHandle, string, "OnContactAdd", "dd", playerid, i);
+                mysql_format(g_iHandle, string, sizeof(string), "INSERT INTO `contacts` (`ID`, `contactName`, `contactNumber`) VALUES('%d', '%e', '%d')", PlayerData[playerid][pID], name, ContactData[playerid][i][contactNumber]);
+                mysql_tquery(g_iHandle, string, "OnContactAdd", "ddd", playerid, i, g_MysqlRaceCheck[playerid]);
 
                 SendServerMessage(playerid, "You have added \"%s\" to your contacts.", name);
                 return cmd_phone(playerid, "");
@@ -51790,21 +51949,32 @@ Dialog:Inventory(playerid, response, listitem, inputtext[])
 
 Dialog:DropItem(playerid, response, listitem, inputtext[])
 {
-    new
-        itemid = PlayerData[playerid][pInventoryItem],
-        string[32];
-
-    strunpack(string, InventoryData[playerid][itemid][invItem]);
-
     if(response)
     {
-        if(isnull(inputtext))
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || IsPlayerInAnyVehicle(playerid) || PlayerData[playerid][pCuffed])
+            return SendErrorMessage(playerid, "Kamu tidak bisa menjatuhkan item sekarang.");
+
+        new itemid = PlayerData[playerid][pInventoryItem];
+        if (itemid < 0 || itemid >= MAX_INVENTORY || !InventoryData[playerid][itemid][invExists])
+            return SendErrorMessage(playerid, "Item tidak ditemukan.");
+
+        new string[32];
+        strunpack(string, InventoryData[playerid][itemid][invItem]);
+
+        for (new i = 0; i < sizeof(g_aInventoryItems); i++) {
+            if (!strcmp(g_aInventoryItems[i][e_InventoryItem], string, true) && !g_aInventoryItems[i][e_InventoryDrop]) {
+                return SendErrorMessage(playerid, "Item %s tidak dapat dijatuhkan.", string);
+            }
+        }
+
+        if(isnull(inputtext) || !IsNumeric(inputtext))
             return Dialog_Show(playerid, DropItem, DIALOG_STYLE_INPUT, "Drop Item", "Item: %s - Quantity: %d\n\nPlease specify how much of this item you wish to drop:", "Drop", "Cancel", string, InventoryData[playerid][itemid][invQuantity]);
 
-        if(strval(inputtext) < 1 || strval(inputtext) > InventoryData[playerid][itemid][invQuantity])
+        new amt = strval(inputtext);
+        if(amt < 1 || amt > InventoryData[playerid][itemid][invQuantity])
             return Dialog_Show(playerid, DropItem, DIALOG_STYLE_INPUT, "Drop Item", "Error: Insufficient amount specified.\n\nItem: %s - Quantity: %d\n\nPlease specify how much of this item you wish to drop:", "Drop", "Cancel", string, InventoryData[playerid][itemid][invQuantity]);
 
-        DropPlayerItem(playerid, itemid, strval(inputtext));
+        DropPlayerItem(playerid, itemid, amt);
     }
     return 1;
 }
@@ -51935,7 +52105,13 @@ Dialog:BusinessBuy(playerid, response, listitem, inputtext[])
             return 1;
         }
 
-        price = BusinessData[bizid][bizPrices][listitem];
+        new priceIdx = listitem;
+        if (BusinessData[bizid][bizType] == 6 && listitem >= 3) {
+            priceIdx = listitem + 1;
+        }
+        price = BusinessData[bizid][bizPrices][priceIdx];
+        if (price < 1)
+            return SendErrorMessage(playerid, "Harga barang ini belum diatur oleh pemilik toko.");
 
         if(GetMoney(playerid) < price)
             return SendErrorMessage(playerid, "You have insufficient funds for the purchase.");
@@ -52241,7 +52417,7 @@ Dialog:BusinessBuy(playerid, response, listitem, inputtext[])
                     if(PlayerHasWeapon(playerid, 5))
                         return SendErrorMessage(playerid, "You have this item already.");
 
-                    if(PlayerHasWeaponInSlot(playerid, 5))
+                    if(PlayerHasWeaponInSlot(playerid, 9))
                         return SendErrorMessage(playerid, "You already have the weapon in the same slot.");
 
                     GivePlayerWeaponEx(playerid, 5, 1);
@@ -52261,7 +52437,7 @@ Dialog:BusinessBuy(playerid, response, listitem, inputtext[])
                     if(PlayerHasWeapon(playerid, 43))
                         return SendErrorMessage(playerid, "You have this item already.");
 
-                    if(PlayerHasWeaponInSlot(playerid, 5))
+                    if(PlayerHasWeaponInSlot(playerid, 9))
                         return SendErrorMessage(playerid, "You already have the weapon in the same slot.");
 
                     GivePlayerWeaponEx(playerid, 43, 100);
@@ -52424,6 +52600,23 @@ Dialog:BusinessBuy(playerid, response, listitem, inputtext[])
                         default: SetPlayerFightingStyle(playerid, 15);
                     }
                     SendCustomMessage(playerid, "FIGHTSTYLE", "You've been learned Kungfu Fighting Style, you can change anytime by using '/changefightstyle'");
+
+                    GiveMoney(playerid, -price);
+
+                    BusinessData[bizid][bizProducts]--;
+                    BusinessData[bizid][bizVault] += Tax_Percent(price);
+
+                    Business_Save(bizid);
+                    Business_Refresh(bizid);
+                    Tax_AddPercent(price);
+                }
+                case 6: {
+                    if(GetPlayerFightingStyle(playerid) == FIGHT_STYLE_GRABKICK)
+                        return SendErrorMessage(playerid, "You has already learning this fighting style.");
+
+                    PlayerData[playerid][pUsedFightStyle] = 3;
+                    SetPlayerFightingStyle(playerid, FIGHT_STYLE_GRABKICK);
+                    SendCustomMessage(playerid, "FIGHTSTYLE", "You've been learned Grabkick Fighting Style, you can change anytime by using '/changefightstyle'");
 
                     GiveMoney(playerid, -price);
 
@@ -52791,21 +52984,26 @@ Dialog:LotteryNumber(playerid, response, listitem, inputtext[])
 
         if(bizid != -1)
         {
-            if(isnull(inputtext) || (strval(inputtext) < 1 || strval(inputtext) > 60)) {
+            if(isnull(inputtext) || !IsNumeric(inputtext) || (strval(inputtext) < 1 || strval(inputtext) > 60)) {
                 return Dialog_Show(playerid, LotteryNumber, DIALOG_STYLE_INPUT, "Lottery Number", "Please enter your desired lottery number below (from 1-60):", "Submit", "Cancel");
             }
+            new price = BusinessData[bizid][bizPrices][1];
+            if (price < 1) price = 10;
+            if (GetMoney(playerid) < price)
+                return SendErrorMessage(playerid, "Uang kamu tidak mencukupi (%s).", FormatNumber(price));
+
             PlayerData[playerid][pLottery] = strval(inputtext);
             PlayerData[playerid][pLotteryB] = 1;
 
-            GiveMoney(playerid, -BusinessData[bizid][bizPrices][6]);
-            SendNearbyMessage(playerid, 15.0, X11_PLUM, "* %s has paid %s and received a lottery ticket.", ReturnName(playerid, 0, 1), FormatNumber(BusinessData[bizid][bizPrices][6]));
+            GiveMoney(playerid, -price);
+            SendNearbyMessage(playerid, 15.0, X11_PLUM, "* %s has paid %s and received a lottery ticket.", ReturnName(playerid, 0, 1), FormatNumber(price));
 
             BusinessData[bizid][bizProducts]--;
-            BusinessData[bizid][bizVault] += Tax_Percent(BusinessData[bizid][bizPrices][6]);
+            BusinessData[bizid][bizVault] += Tax_Percent(price);
 
             Business_Save(bizid);
             Business_Refresh(bizid);
-            Tax_AddPercent(BusinessData[bizid][bizPrices][6]);
+            Tax_AddPercent(price);
         }
     }
     return 1;
@@ -55075,17 +55273,20 @@ Dialog:PemilihanMobil(playerid, response, listitem, inputtext[])
 
 Dialog:EditDealerCar(playerid, response, listitem, inputtext[])
 {
+    if (CheckAdmin(playerid, 5))
+        return 0;
+
     new string[128];
     if(response)
     {
         switch(listitem)
         {
-            case 0: Dialog_Show(playerid, EditDealer, DIALOG_STYLE_INPUT, ""YELLOW"DEALER: "WHITE"Edit model", "Masukkan model kendaraan.","Done","Close"), SetPVarInt(playerid, "EditType",1);
-            case 1: Dialog_Show(playerid, EditDealer, DIALOG_STYLE_INPUT, ""YELLOW"DEALER: "WHITE"Edit price", "Masukkan harga kendaraan.","Done","Close"), SetPVarInt(playerid, "EditType",2);
+            case 0: Dialog_Show(playerid, EditDealer, DIALOG_STYLE_INPUT, ""YELLOW"DEALER: "WHITE"Edit model", "Masukkan model kendaraan (400-611).","Done","Close"), SetPVarInt(playerid, "EditType",1);
+            case 1: Dialog_Show(playerid, EditDealer, DIALOG_STYLE_INPUT, ""YELLOW"DEALER: "WHITE"Edit price", "Masukkan harga kendaraan ($1 - $50,000,000).","Done","Close"), SetPVarInt(playerid, "EditType",2);
             case 2: Dialog_Show(playerid, EditDealer, DIALOG_STYLE_INPUT, ""YELLOW"DEALER: "WHITE"Move to dealer", "Masukkan id dealer untuk memindahkan kendaraan dealer.","Done","Close"), SetPVarInt(playerid, "EditType",3);
             case 3:
             {
-                format(string, sizeof(string), "DELETE FROM `dealervehicle` WHERE `ID`='%d'", PlayerData[playerid][pDealerVehicle]);
+                mysql_format(g_iHandle, string, sizeof(string), "DELETE FROM `dealervehicle` WHERE `ID`='%d'", PlayerData[playerid][pDealerVehicle]);
                 mysql_tquery(g_iHandle, string);
                 SendClientMessageEx(playerid, X11_YELLOW_2, "DEALERSHIP: "WHITE"You've remove vehicle dealership (db-id: %d | dealer-id: %d)", PlayerData[playerid][pDealerVehicle], PlayerData[playerid][pDealerEdit]);
             }
@@ -55096,29 +55297,41 @@ Dialog:EditDealerCar(playerid, response, listitem, inputtext[])
 
 Dialog:EditDealer(playerid, response, listitem, inputtext[])
 {
-    new string[128];
+    if (CheckAdmin(playerid, 5))
+        return 0;
+
+    new string[160];
     if(response)
     {
+        if (isnull(inputtext) || !IsNumeric(inputtext))
+            return SendErrorMessage(playerid, "Masukkan angka yang valid.");
+
+        new val = strval(inputtext);
         switch(GetPVarInt(playerid, "EditType"))
         {
             case 1:
             {
-                format(string, sizeof(string), "UPDATE `dealervehicle` SET `Model` = '%d' WHERE `ID`='%d'", strval(inputtext), PlayerData[playerid][pDealerVehicle]);
-                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've edit vehicle dealership (Database ID: %d) model to (ID: %d)", PlayerData[playerid][pDealerVehicle], strval(inputtext));
+                if (val < 400 || val > 611)
+                    return SendErrorMessage(playerid, "Model kendaraan harus antara 400 - 611.");
+                mysql_format(g_iHandle, string, sizeof(string), "UPDATE `dealervehicle` SET `Model` = '%d' WHERE `ID`='%d'", val, PlayerData[playerid][pDealerVehicle]);
+                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've edit vehicle dealership (Database ID: %d) model to (ID: %d)", PlayerData[playerid][pDealerVehicle], val);
             }
             case 2:
             {
-                format(string, sizeof(string), "UPDATE `dealervehicle` SET `Price` = '%d' WHERE `ID`='%d'", strval(inputtext), PlayerData[playerid][pDealerVehicle]);
-                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've edit vehicle dealership (Database ID: %d) price to (ID: %d)", PlayerData[playerid][pDealerVehicle], strval(inputtext));
+                if (val < 1 || val > 50000000)
+                    return SendErrorMessage(playerid, "Harga kendaraan harus antara $1 - $50,000,000.");
+                mysql_format(g_iHandle, string, sizeof(string), "UPDATE `dealervehicle` SET `Price` = '%d' WHERE `ID`='%d'", val, PlayerData[playerid][pDealerVehicle]);
+                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've edit vehicle dealership (Database ID: %d) price to ($%d)", PlayerData[playerid][pDealerVehicle], val);
             }
             case 3:
             {
-                if(!DealershipData[strval(inputtext)][dExists])
+                if (val < 0 || val >= MAX_DEALER || !DealershipData[val][dExists])
                     return SendErrorMessage(playerid, "Invalid dealership id!.");
                     
-                format(string, sizeof(string), "UPDATE `dealervehicle` SET `Dealer` = '%d' WHERE `ID`='%d'", strval(inputtext), PlayerData[playerid][pDealerVehicle]);
-                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've been move vehicle dealership (Database ID: %d) from dealer (ID: %d) to dealer (ID: %d)", PlayerData[playerid][pDealerVehicle], PlayerData[playerid][pDealerEdit], strval(inputtext));
+                mysql_format(g_iHandle, string, sizeof(string), "UPDATE `dealervehicle` SET `Dealer` = '%d' WHERE `ID`='%d'", DealershipData[val][dID], PlayerData[playerid][pDealerVehicle]);
+                SendClientMessageEx(playerid, X11_LIGHTBLUE, "DEALERSHIP: "WHITE"You've been move vehicle dealership (Database ID: %d) from dealer (ID: %d) to dealer (ID: %d)", PlayerData[playerid][pDealerVehicle], PlayerData[playerid][pDealerEdit], val);
             }
+            default: return 0;
         }
         mysql_tquery(g_iHandle, string);
     }

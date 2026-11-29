@@ -176,7 +176,7 @@ stock KajurResto_GetMenuInfo(slot, name[], namelen, &modelid, &price)
 
 stock KajurResto_SaveConfig()
 {
-    new q[256];
+    new q[512];
     mysql_format(g_iHandle, q, sizeof(q),
         "UPDATE `kajur_resto_config` SET `name` = '%e', `vault` = %d, `stock` = %d, `pos_x` = %.4f, `pos_y` = %.4f, `pos_z` = %.4f WHERE `id` = 1",
         gKResto_Name, gKResto_Vault, gKResto_Stock, gKResto_Pos[0], gKResto_Pos[1], gKResto_Pos[2]
@@ -385,6 +385,10 @@ stock KajurBill_Create(issuerid, targetid, sourceType, sourceSqlId, const source
         ShowKajurToast(issuerid, TOAST_ERROR, "BATAS TAGIHAN RS", "Maksimal nominal tagihan medis adalah $20,000.", 3500);
         return 0;
     }
+    if (sourceType == KBILL_SRC_RESTO && amount > 10000) {
+        ShowKajurToast(issuerid, TOAST_ERROR, "BATAS TAGIHAN RESTO", "Maksimal nominal tagihan restoran adalah $10,000.", 3500);
+        return 0;
+    }
 
     if (KajurBill_SyncCount(targetid) >= KBILL_MAX_UNPAID) {
         ShowKajurToast(issuerid, TOAST_ERROR, "TAGIHAN PENUH", "Warga tersebut sudah memiliki terlalu banyak tagihan belum dibayar!", 4000);
@@ -395,7 +399,7 @@ stock KajurBill_Create(issuerid, targetid, sourceType, sourceSqlId, const source
     KajurTab_SanitizeTD(reason, cleanReason, sizeof(cleanReason));
     KajurTab_StripColorTags(sourceName, cleanSrc, sizeof(cleanSrc));
 
-    new q[640];
+    new q[1024];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_invoices` (`issuer_char_id`, `issuer_name`, `target_char_id`, `target_name`, `source_type`, `source_id`, `source_name`, `amount`, `reason`, `pos_payload`, `status`, `created_at`) \
         VALUES (%d, '%e', %d, '%e', %d, %d, '%e', %d, '%e', '%e', 0, %d)",
@@ -494,7 +498,7 @@ stock KajurBill_Pay(playerid, invoiceId, bool:useBank)
         }
     }
 
-    // 2. If Mapped Resto POS item order, validate kitchen stock BEFORE charging!
+    // 2. If Mapped Resto POS item order, validate kitchen stock AND buyer inventory BEFORE charging!
     new posSlots[6], posQtys[6], posPairs = 0, posTotalQty = 0;
     new bool:hasRestoItems = false;
     if (sourceType == KBILL_SRC_RESTO && !isnull(posPayload) && KajurResto_ParsePayload(posPayload, posSlots, posQtys, posPairs, 6)) {
@@ -502,6 +506,22 @@ stock KajurBill_Pay(playerid, invoiceId, bool:useBank)
         if (gKResto_Stock < posTotalQty) {
             ShowKajurToast(playerid, TOAST_ERROR, "STOK DAPUR HABIS",
                 sprintf("Stok dapur %s tersisa %d porsi (Pesanan: %d). Minta Chef masak dulu!", gKResto_Name, gKResto_Stock, posTotalQty), 4500);
+            return 0;
+        }
+        new neededSlots = 0, Float:addWeight = 0.0;
+        new chkName[28], chkModel, chkPrice;
+        for (new k = 0; k < posPairs; k++) {
+            if (KajurResto_GetMenuInfo(posSlots[k], chkName, sizeof(chkName), chkModel, chkPrice)) {
+                if (!Inventory_HasItem(playerid, chkName)) neededSlots++;
+                addWeight += (Inventory_GetItemWeight(chkName) * float(posQtys[k]));
+            }
+        }
+        if (Inventory_Items(playerid) + neededSlots > Inventory_GetMaxSlots(playerid)) {
+            ShowKajurToast(playerid, TOAST_ERROR, "SLOT TAS PENUH", "Kosongkan slot tas terlebih dahulu sebelum membayar pesanan makanan!", 4000);
+            return 0;
+        }
+        if (Inventory_GetTotalWeight(playerid) + addWeight > Inventory_GetMaxWeight(playerid) + 0.001) {
+            ShowKajurToast(playerid, TOAST_ERROR, "TAS TERLALU BERAT", "Kurangi beban tas terlebih dahulu sebelum membayar pesanan makanan!", 4000);
             return 0;
         }
         hasRestoItems = true;
@@ -526,28 +546,32 @@ stock KajurBill_Pay(playerid, invoiceId, bool:useBank)
     // 4. Charge Buyer
     if (useBank) {
         PlayerData[playerid][pBankMoney] -= amount;
-        CallLocalFunction("KajurItemNotify_Show", "ddsdd", playerid, 0, "Bank Debit", 1212, amount);
+        CallLocalFunction("KajurItemNotif_Push", "dsddd", playerid, "Bank Debit", 1212, amount, 0);
     } else {
         GiveMoney(playerid, -amount);
     }
+    SQL_SaveCharacter(playerid);
 
     // 5. 100% Settlement into Faction or Resto Vault!
     switch (sourceType) {
         case KBILL_SRC_LSPD, KBILL_SRC_MEDIC, KBILL_SRC_GOV, KBILL_SRC_NEWS: {
             new fac = KajurTab_FindFactionBySQL(sourceId);
             if (fac != -1) {
-                FactionData[fac][factionMoney] += amount;
+                if (amount > 2147483647 - FactionData[fac][factionMoney]) FactionData[fac][factionMoney] = 2147483647;
+                else FactionData[fac][factionMoney] += amount;
                 FactionData[fac][factionDepositMoney] = amount;
                 format(FactionData[fac][factionDeposit], MAX_PLAYER_NAME, "%s", ReturnName(playerid, 0));
                 Faction_Save(fac);
             }
         }
         case KBILL_SRC_RESTO: {
-            gKResto_Vault += amount;
+            if (amount > 2147483647 - gKResto_Vault) gKResto_Vault = 2147483647;
+            else gKResto_Vault += amount;
             if (hasRestoItems && gKResto_Stock >= posTotalQty) {
                 gKResto_Stock -= posTotalQty;
             }
             KajurResto_SaveConfig();
+            CallLocalFunction("KajurOnb_Advance", "dd", playerid, 4);
         }
     }
 
@@ -592,15 +616,44 @@ stock KajurBill_Pay(playerid, invoiceId, bool:useBank)
 stock KajurBill_Cancel(actorid, invoiceId)
 {
     if (!IsPlayerConnected(actorid) || invoiceId <= 0) return 0;
-    new q[192];
+    new q[256];
     mysql_format(g_iHandle, q, sizeof(q),
-        "UPDATE `kajur_invoices` SET `status` = %d WHERE `id` = %d AND `status` = 0 AND (`issuer_char_id` = %d OR %d >= 4)",
-        KBILL_STATUS_CANCEL, invoiceId, PlayerData[actorid][pID], AccountData[actorid][pAdmin]
+        "SELECT `issuer_char_id`, `target_char_id`, `source_type` FROM `kajur_invoices` WHERE `id` = %d AND `status` = 0 LIMIT 1",
+        invoiceId
+    );
+    new Cache:chk = mysql_query(g_iHandle, q);
+    if (cache_num_rows() < 1) {
+        cache_delete(chk);
+        ShowKajurToast(actorid, TOAST_ERROR, "GAGAL BATAL", "Tagihan tidak ditemukan atau sudah diproses.", 3000);
+        return 0;
+    }
+    new issCid, tgtCid, srcType;
+    cache_get_value_name_int(0, "issuer_char_id", issCid);
+    cache_get_value_name_int(0, "target_char_id", tgtCid);
+    cache_get_value_name_int(0, "source_type", srcType);
+    cache_delete(chk);
+
+    new bool:canCancel = (issCid == PlayerData[actorid][pID] || AccountData[actorid][pAdmin] >= 4 || (srcType == KBILL_SRC_RESTO && g_KajurRestoRank[actorid] >= 4));
+    if (!canCancel) {
+        ShowKajurToast(actorid, TOAST_ERROR, "AKSES DITOLAK", "Kamu tidak punya izin membatalkan tagihan ini.", 3000);
+        return 0;
+    }
+
+    mysql_format(g_iHandle, q, sizeof(q),
+        "UPDATE `kajur_invoices` SET `status` = %d WHERE `id` = %d AND `status` = 0",
+        KBILL_STATUS_CANCEL, invoiceId
     );
     new Cache:res = mysql_query(g_iHandle, q);
     new aff = cache_affected_rows();
     cache_delete(res);
     if (aff > 0) {
+        foreach (new t : Player) {
+            if (IsPlayerConnected(t) && PlayerData[t][pID] == tgtCid) {
+                if (gKBill_UnpaidCount[t] > 0) gKBill_UnpaidCount[t]--;
+                ShowKajurToast(t, TOAST_INFO, "TAGIHAN DIBATALKAN", sprintf("Invoice #%d telah dibatalkan.", invoiceId), 3500);
+                break;
+            }
+        }
         ShowKajurToast(actorid, TOAST_INFO, "TAGIHAN DIBATALKAN", sprintf("Invoice #%d telah dibatalkan.", invoiceId), 3500);
         return 1;
     }
@@ -657,13 +710,54 @@ stock KajurBill_OpenQuickDialog(playerid, invoiceId)
 forward KajurStarter_Grant(playerid, bool:silentIfClaimed);
 public KajurStarter_Grant(playerid, bool:silentIfClaimed)
 {
-    if (!IsPlayerConnected(playerid) || !PlayerData[playerid][pLogged] || PlayerData[playerid][pID] <= 0)
+    if (!IsPlayerConnected(playerid) || !PlayerData[playerid][pLogged] || PlayerData[playerid][pID] <= 0 || !PlayerData[playerid][pCreated])
         return 0;
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0) {
+        if (!silentIfClaimed) ShowKajurToast(playerid, TOAST_ERROR, "TIDAK VALID", "Kamu tidak dapat mengklaim Starter Pack dalam kondisi saat ini.", 3500);
+        return 0;
+    }
 
     if (gKStarter_Lock[playerid]) return 0;
     gKStarter_Lock[playerid] = true;
 
+    // 1x per UCP check (unless Admin Lv 5+ testing)
     new q[256];
+    if (AccountData[playerid][pAdmin] < 5) {
+        mysql_format(g_iHandle, q, sizeof(q),
+            "SELECT `char_id` FROM `kajur_starterpack` WHERE `char_id` = %d OR LOWER(`account_name`) = LOWER('%e') LIMIT 1",
+            PlayerData[playerid][pID], AccountData[playerid][pUsername]
+        );
+        new Cache:chkUcp = mysql_query(g_iHandle, q);
+        new already = cache_num_rows();
+        cache_delete(chkUcp);
+        if (already > 0) {
+            gKStarter_Lock[playerid] = false;
+            if (!silentIfClaimed) {
+                ShowKajurToast(playerid, TOAST_WARNING, "SUDAH DIKLAIM", "Akun UCP / karakter kamu sudah pernah menerima Starter Pack Warga Baru!", 4500);
+            }
+            return 0;
+        }
+    }
+
+    // Check inventory slots & weight BEFORE committing DB claim!
+    static const startItems[8][24] = {
+        "GL Tablet", "Portable Radio", "Baterai HT", "PhoneCredits",
+        "Cheeseburger", "Snack", "Bottle of Water", "Sprunk"
+    };
+    static const startQtys[8] = { 1, 1, 1, 100, 3, 3, 4, 2 };
+    new needSlots = 0, Float:addWeight = 0.0;
+    for (new i = 0; i < 8; i++) {
+        if (!Inventory_HasItem(playerid, startItems[i])) needSlots++;
+        addWeight += (Inventory_GetItemWeight(startItems[i]) * float(startQtys[i]));
+    }
+    if (Inventory_Items(playerid) + needSlots > Inventory_GetMaxSlots(playerid) || (Inventory_GetTotalWeight(playerid) + addWeight) > Inventory_GetMaxWeight(playerid) + 0.001) {
+        gKStarter_Lock[playerid] = false;
+        if (!silentIfClaimed) {
+            ShowKajurToast(playerid, TOAST_ERROR, "TAS PENUH", "Kosongkan minimal 7 slot & 6 kg beban tas terlebih dahulu (/tas)!", 4500);
+        }
+        return 0;
+    }
+
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT IGNORE INTO `kajur_starterpack` (`char_id`, `account_name`, `claimed_at`) VALUES (%d, '%e', %d)",
         PlayerData[playerid][pID], AccountData[playerid][pUsername], gettime()
@@ -682,49 +776,53 @@ public KajurStarter_Grant(playerid, bool:silentIfClaimed)
 
     // 1. Starter Cash
     GiveMoney(playerid, KSTART_CASH_AMOUNT);
+    SQL_SaveCharacter(playerid);
 
-    // 2. Inventory Items: GL Tablet, Portable Radio, Baterai HT + Makanan & Minuman
+    // 2. Inventory Items: GL Tablet, Portable Radio, Baterai HT, PhoneCredits + Makanan & Minuman
     Inventory_Add(playerid, "GL Tablet", KTAB_ITEM_MODEL, 1);
     Inventory_Add(playerid, "Portable Radio", 18868, 1);
     Inventory_Add(playerid, "Baterai HT", 18874, 1);
+    Inventory_Add(playerid, "PhoneCredits", 330, 100);
     Inventory_Add(playerid, "Cheeseburger", 2703, 3);
     Inventory_Add(playerid, "Snack", 2768, 3);
     Inventory_Add(playerid, "Bottle of Water", 1484, 4);
     Inventory_Add(playerid, "Sprunk", 1546, 2);
 
-    // 3. Permanent Starter Motor Sanchez (Model 468) parked neatly inside LS Airport Garasi Kota!
+    // 3. Permanent Starter Motor Sanchez (Model 468) parked neatly inside dynamic default Garasi Kota!
+    new garkotId = CallLocalFunction("KajurGarkot_GetDefaultId", "");
+    if (garkotId <= 0) garkotId = 1;
+
     new plate[16];
     format(plate, sizeof(plate), "GL-%03d", (PlayerData[playerid][pID] % 900) + 100);
     new carIdx = Vehicle_Create(PlayerData[playerid][pID], KSTART_VEH_MODEL, KAIRPORT_GARKOT_X, KAIRPORT_GARKOT_Y, KAIRPORT_GARKOT_Z, KAIRPORT_GARKOT_A, 79, 1, 0, plate);
 
     if (carIdx != cellmin) {
-        // Store inside Garasi Kota (despawned to private VW cleanly so Airport Parking never piles up!)
         VehicleData[carIdx][cDespawn] = 1;
         if (IsValidVehicle(VehicleData[carIdx][cVehicle])) {
             SetVehicleVirtualWorld(VehicleData[carIdx][cVehicle], 50000 + carIdx);
         }
+        CallLocalFunction("KajurGarkot_SetPending", "dd", carIdx, garkotId);
         Vehicle_Save(carIdx);
-        SetTimerEx("KajurGarkot_MarkStored", 1200, false, "dd", carIdx, 1);
     }
 
-    // Point GPS directly to Airport Parking Garasi Kota!
-    SetPlayerCheckpoint(playerid, KAIRPORT_GARKOT_X, KAIRPORT_GARKOT_Y, KAIRPORT_GARKOT_Z, 4.0);
+    // Point GPS directly to live Default Garasi Kota!
+    CallLocalFunction("KajurGarkot_SetWaypointDefault", "d", playerid);
 
     gKStarter_Lock[playerid] = false;
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
 
     ShowKajurToast(playerid, TOAST_SUCCESS, "STARTER PACK BANDARA",
-        "Diterima: $500, Makan/Minum, GL Tablet, & Sanchez di Garasi Kota Parkiran Bandara!", 7000);
+        "Diterima: $500, GL Tablet, Radio HT+Baterai, 100 Pulsa, Bekal, & Sanchez di Garkot!", 7000);
 
     SendServerMessage(playerid, "============= "CYAN"STARTER PACK WARGA BARU GREEN LINE RP "WHITE"=============");
     SendServerMessage(playerid, "  - Uang Tunai Awal: "GREEN"$%d", KSTART_CASH_AMOUNT);
-    SendServerMessage(playerid, "  - Perangkat: "CYAN"1x GL Tablet "WHITE"(Buka via "YELLOW"/tablet "WHITE"atau /invgrid)");
+    SendServerMessage(playerid, "  - Perangkat & Pulsa: "CYAN"1x GL Tablet, 1x Portable Radio, 1x Baterai HT, 100x Pulsa HP");
     SendServerMessage(playerid, "  - Konsumsi: "YELLOW"3x Cheeseburger, 3x Snack, 4x Air Mineral, 2x Sprunk");
-    SendServerMessage(playerid, "  - Kendaraan: "GREEN"Motor Sanchez "WHITE"(Plat: "YELLOW"%s"WHITE") tersimpan di "CYAN"Garasi Kota Parkiran Bandara"WHITE"!", plate);
-    SendServerMessage(playerid, "  - Ikuti tanda merah GPS ke Parkiran Bandara lalu tekan "YELLOW"[ALT / N] "WHITE"atau "YELLOW"/garkot "WHITE"untuk mengeluarkannya!");
+    SendServerMessage(playerid, "  - Kendaraan: "GREEN"Motor Sanchez "WHITE"(Plat: "YELLOW"%s"WHITE") tersimpan di "CYAN"Garasi Kota Bandara"WHITE"!", plate);
+    SendServerMessage(playerid, "  - Ikuti tanda merah GPS ke Garasi Kota lalu tekan "YELLOW"[ALT / N] "WHITE"atau "YELLOW"/garkot "WHITE"untuk mengeluarkannya!");
 
-    Log_Write("logs/kajur_billing.txt", "[%s] STARTERPACK claimed by %s (CharID: %d, UCP: %s, SanchezPlate: %s -> LSIA Garkot)",
-        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], AccountData[playerid][pUsername], plate);
+    Log_Write("logs/kajur_billing.txt", "[%s] STARTERPACK claimed by %s (CharID: %d, UCP: %s, SanchezPlate: %s -> Garkot #%d)",
+        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], AccountData[playerid][pUsername], plate, garkotId);
     return 1;
 }
 
@@ -743,7 +841,7 @@ CMD:setresto(playerid, params[])
     if (rank < 1 || rank > 5)
         return SendErrorMessage(playerid, "Rank Resto harus antara 1 sampai 5.");
 
-    new q[256];
+    new q[512];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_resto_members` (`char_id`, `char_name`, `rank`, `added_by`, `created_at`) VALUES (%d, '%e', %d, '%e', %d) \
         ON DUPLICATE KEY UPDATE `rank` = %d, `char_name` = '%e'",
@@ -769,8 +867,10 @@ CMD:pecatresto(playerid, params[])
     new targetid;
     if (sscanf(params, "u", targetid))
         return SendSyntaxMessage(playerid, "/pecatresto [playerid/Nama]");
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid))
-        return SendErrorMessage(playerid, "Player tidak ditemukan.");
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || !SQL_IsCharacterLogged(targetid))
+        return SendErrorMessage(playerid, "Player tidak ditemukan atau belum login karakter.");
+    if (AccountData[playerid][pAdmin] < 5 && g_KajurRestoRank[targetid] >= g_KajurRestoRank[playerid])
+        return SendErrorMessage(playerid, "Kamu tidak bisa memecat atasan atau rekan setara di Resto!");
 
     new q[128];
     mysql_format(g_iHandle, q, sizeof(q), "DELETE FROM `kajur_resto_members` WHERE `char_id` = %d", PlayerData[targetid][pID]);
@@ -778,6 +878,7 @@ CMD:pecatresto(playerid, params[])
 
     g_KajurRestoRank[targetid] = 0;
     g_KajurRestoDuty[targetid] = false;
+    CallLocalFunction("KajurTab_Close", "dd", targetid, 1);
     ShowKajurToast(playerid, TOAST_INFO, "PEGAWAI RESTO", sprintf("%s telah diberhentikan dari %s.", ReturnName(targetid, 0), gKResto_Name), 4000);
     ShowKajurToast(targetid, TOAST_WARNING, "ROLE RESTO", sprintf("Kamu telah diberhentikan dari %s.", gKResto_Name), 4500);
     return 1;
@@ -808,7 +909,9 @@ CMD:setrestopos(playerid, params[])
 
 CMD:starterpack(playerid, params[])
 {
-    if (!IsPlayerSpawned(playerid)) return SendErrorMessage(playerid, "Kamu belum spawn.");
+    if (!IsPlayerSpawned(playerid) || !SQL_IsCharacterLogged(playerid)) return SendErrorMessage(playerid, "Kamu belum spawn.");
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+        return SendErrorMessage(playerid, "Tidak dapat mengklaim Starter Pack saat sekarat/diborgol/dipenjara.");
     if (PlayerData[playerid][pScore] > 2 && AccountData[playerid][pAdmin] < 5)
         return SendErrorMessage(playerid, "Starter Pack hanya tersedia untuk warga baru (Level 1-2).");
 

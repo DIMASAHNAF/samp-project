@@ -42,6 +42,17 @@ static gKurirVeh[MAX_PLAYERS] = {INVALID_VEHICLE_ID, ...};
 static gKurirDone[MAX_PLAYERS] = {0, ...};
 static Float:gKurirTarget[MAX_PLAYERS][3];
 static gKurirPay[MAX_PLAYERS] = {0, ...};
+static gKurirCooldown[MAX_PLAYERS] = {0, ...};
+
+forward KajurCourier_OwnsVeh(vehid);
+public KajurCourier_OwnsVeh(vehid)
+{
+    if (vehid < 1 || vehid >= MAX_VEHICLES) return 0;
+    foreach (new p : Player) {
+        if (IsPlayerConnected(p) && gKurirActive[p] && gKurirVeh[p] == vehid) return 1;
+    }
+    return 0;
+}
 
 // Fallback delivery spots if Houses/Businesses are empty
 static const Float:gKurirFallback[][3] = {
@@ -76,14 +87,14 @@ static KajurDaily_Load(playerid)
 
     new query[160];
     mysql_format(g_iHandle, query, sizeof(query), "SELECT * FROM `kajur_daily` WHERE `char_id` = '%d' LIMIT 1", PlayerData[playerid][pID]);
-    mysql_tquery(g_iHandle, query, "KajurDaily_OnLoad", "d", playerid);
+    mysql_tquery(g_iHandle, query, "KajurDaily_OnLoad", "dd", playerid, g_MysqlRaceCheck[playerid]);
     return 1;
 }
 
-forward KajurDaily_OnLoad(playerid);
-public KajurDaily_OnLoad(playerid)
+forward KajurDaily_OnLoad(playerid, raceCheck);
+public KajurDaily_OnLoad(playerid, raceCheck)
 {
-    if (!IsPlayerConnected(playerid))
+    if (!IsPlayerConnected(playerid) || raceCheck != g_MysqlRaceCheck[playerid])
         return 0;
 
     if (cache_num_rows() > 0) {
@@ -113,11 +124,11 @@ static KajurDaily_Save(playerid)
     if (!IsPlayerConnected(playerid) || PlayerData[playerid][pID] <= 0 || !gDailyLoaded[playerid])
         return 0;
 
-    new query[320];
+    new query[512];
     mysql_format(g_iHandle, query, sizeof(query),
         "INSERT INTO `kajur_daily` (`char_id`, `last_daily_day`, `streak`, `quest_day`, `q_deliveries`, `q_playmins`, `q_claimed_1`, `q_claimed_2`) \
-        VALUES ('%d', '%d', '%d', '%d', '%d', '%d', '%d', '%d') \
-        ON DUPLICATE KEY UPDATE `last_daily_day`='%d', `streak`='%d', `quest_day`='%d', `q_deliveries`='%d', `q_playmins`='%d', `q_claimed_1`='%d', `q_claimed_2`='%d'",
+VALUES ('%d', '%d', '%d', '%d', '%d', '%d', '%d', '%d') \
+ON DUPLICATE KEY UPDATE `last_daily_day`='%d', `streak`='%d', `quest_day`='%d', `q_deliveries`='%d', `q_playmins`='%d', `q_claimed_1`='%d', `q_claimed_2`='%d'",
         PlayerData[playerid][pID], gDailyLastDay[playerid], gDailyStreak[playerid], gQuestDay[playerid],
         gQuestDeliveries[playerid], gQuestPlayMins[playerid], gQuestClaimed1[playerid], gQuestClaimed2[playerid],
         gDailyLastDay[playerid], gDailyStreak[playerid], gQuestDay[playerid],
@@ -177,10 +188,22 @@ static Kurir_AssignNextPoint(playerid)
     }
 
     if (!found) {
-        new idx = random(sizeof(gKurirFallback));
-        tx = gKurirFallback[idx][0];
-        ty = gKurirFallback[idx][1];
-        tz = gKurirFallback[idx][2];
+        new base = random(sizeof(gKurirFallback));
+        for (new t = 0; t < sizeof(gKurirFallback); t++) {
+            new idx = (base + t) % sizeof(gKurirFallback);
+            if (GetPlayerDistanceFromPoint(playerid, gKurirFallback[idx][0], gKurirFallback[idx][1], gKurirFallback[idx][2]) >= 120.0) {
+                tx = gKurirFallback[idx][0];
+                ty = gKurirFallback[idx][1];
+                tz = gKurirFallback[idx][2];
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            tx = gKurirFallback[base][0];
+            ty = gKurirFallback[base][1];
+            tz = gKurirFallback[base][2];
+        }
     }
 
     gKurirTarget[playerid][0] = tx;
@@ -206,6 +229,7 @@ static Kurir_Stop(playerid, bool:notify = true)
     if (!gKurirActive[playerid])
         return 0;
 
+    if (gKurirDone[playerid] > 0) gKurirCooldown[playerid] = gettime() + 60;
     gKurirActive[playerid] = false;
     gKurirDone[playerid] = 0;
     DisablePlayerCheckpoint(playerid);
@@ -248,6 +272,7 @@ Dialog:KDailyHub(playerid, response, listitem, inputtext[])
 Dialog:KQuestMenu(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
+    if (!gDailyLoaded[playerid]) return SendErrorMessage(playerid, "Data harian sedang dimuat dari server, coba lagi 1 detik.");
     KajurDaily_EnsureDay(playerid);
 
     if (listitem == 0) {
@@ -312,9 +337,18 @@ hook OnGameModeInitEx()
 hook OnPlayerConnect(playerid)
 {
     gDailyLoaded[playerid] = false;
+    gDailyLastDay[playerid] = 0;
+    gDailyStreak[playerid] = 0;
+    gQuestDay[playerid] = 0;
+    gQuestDeliveries[playerid] = 0;
+    gQuestPlayMins[playerid] = 0;
+    gQuestClaimed1[playerid] = 0;
+    gQuestClaimed2[playerid] = 0;
     gKurirActive[playerid] = false;
     gKurirVeh[playerid] = INVALID_VEHICLE_ID;
     gKurirDone[playerid] = 0;
+    gKurirPay[playerid] = 0;
+    gKurirCooldown[playerid] = 0;
     return 1;
 }
 
@@ -355,6 +389,8 @@ hook OnPlayerEnterCheckpoint(playerid)
 
         if (gKurirDone[playerid] >= KURIR_MAX_ROUND) {
             GiveMoney(playerid, 250);
+            SQL_SaveCharacter(playerid);
+            CallLocalFunction("KajurOnb_Advance", "dd", playerid, 5);
             PlayerPlaySound(playerid, 5201, 0.0, 0.0, 0.0);
             SendCustomMessage(playerid, "GREEN LINE EXPRESS", "Luar biasa! Kamu menyelesaikan 1 ronde penuh dan dapat bonus "GREEN"+$250"WHITE"!");
             Kurir_Stop(playerid, false);
@@ -362,6 +398,23 @@ hook OnPlayerEnterCheckpoint(playerid)
             Kurir_AssignNextPoint(playerid);
         }
         return 1;
+    }
+    return 1;
+}
+
+hook OnPlayerDeath(playerid, killerid, reason)
+{
+    if (gKurirActive[playerid]) Kurir_Stop(playerid, false);
+    return 1;
+}
+
+hook OnVehicleDeath(vehicleid, killerid)
+{
+    foreach (new p : Player) {
+        if (IsPlayerConnected(p) && gKurirActive[p] && gKurirVeh[p] == vehicleid) {
+            gKurirVeh[p] = INVALID_VEHICLE_ID;
+            Kurir_Stop(p, true);
+        }
     }
     return 1;
 }
@@ -410,23 +463,40 @@ CMD:kurir(playerid, params[])
         return 1;
     }
     if (!strcmp(sub, "start", true)) {
+        if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || PlayerData[playerid][pInjured] || PlayerData[playerid][pCuffed] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+            return SendErrorMessage(playerid, "Kamu tidak dapat memulai shift Kurir dalam kondisi saat ini.");
         if (gKurirActive[playerid])
             return SendErrorMessage(playerid, "Kamu sudah sedang mengantar paket! Gunakan /kurir stop untuk berhenti.");
+        if (gettime() < gKurirCooldown[playerid])
+            return SendErrorMessage(playerid, "Tunggu %d detik sebelum memulai ronde Kurir berikutnya.", gKurirCooldown[playerid] - gettime());
+        if (!IsPlayerInRangeOfPoint(playerid, 25.0, KURIR_DEPOT_X, KURIR_DEPOT_Y, KURIR_DEPOT_Z))
+            return SendErrorMessage(playerid, "Kamu harus berada di Depot Kurir Paket (/kurir depot) untuk memulai!");
 
-        // If on foot near depot, spawn a temporary courier scooter
+        // On foot -> spawn temporary Pizzaboy; in vehicle -> must be driver of valid land motorized vehicle
         if (!IsPlayerInAnyVehicle(playerid)) {
-            if (!IsPlayerInRangeOfPoint(playerid, 15.0, KURIR_DEPOT_X, KURIR_DEPOT_Y, KURIR_DEPOT_Z))
-                return SendErrorMessage(playerid, "Naik kendaraanmu dulu atau pergi ke Depot (/kurir depot) untuk pinjam motor kurir!");
-
             new Float:x, Float:y, Float:z, Float:a;
             GetPlayerPos(playerid, x, y, z);
             GetPlayerFacingAngle(playerid, a);
             new vid = CreateVehicle(448, x, y, z + 0.5, a, 1, 3, -1);
+            if (vid == INVALID_VEHICLE_ID)
+                return SendErrorMessage(playerid, "Gagal menyiapkan motor kurir (batas kendaraan server penuh).");
             CoreVehicles[vid][vehTemporary] = true;
             CoreVehicles[vid][vehFuel] = 100.0;
             PutPlayerInVehicle(playerid, vid, 0);
             SetEngineStatus(vid, 1);
             gKurirVeh[playerid] = vid;
+        } else {
+            if (GetPlayerState(playerid) != PLAYER_STATE_DRIVER)
+                return SendErrorMessage(playerid, "Kamu harus menjadi pengemudi kendaraan!");
+            new vid = GetPlayerVehicleID(playerid);
+            new mdl = GetVehicleModel(vid);
+            switch (mdl) {
+                case 417, 425, 447, 460, 464, 465, 469, 476, 487, 488, 497, 501, 511..513, 519, 520, 548, 553, 563, 577, 592, 593,
+                     430, 446, 452..454, 472, 473, 484, 493, 595, 481, 509, 510, 449, 537, 538, 569, 570, 590: {
+                    return SendErrorMessage(playerid, "Jenis kendaraan ini (pesawat/heli/kapal/sepeda/kereta) tidak bisa dipakai untuk Kurir!");
+                }
+            }
+            gKurirVeh[playerid] = INVALID_VEHICLE_ID;
         }
 
         gKurirActive[playerid] = true;
@@ -445,7 +515,10 @@ CMD:daily(playerid, params[])
     if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pID] <= 0)
         return SendErrorMessage(playerid, "Kamu harus login terlebih dahulu.");
 
-    if (!gDailyLoaded[playerid]) KajurDaily_Load(playerid);
+    if (!gDailyLoaded[playerid]) {
+        KajurDaily_Load(playerid);
+        return SendErrorMessage(playerid, "Data harian sedang dimuat dari server, coba lagi 1 detik.");
+    }
 
     new today = gettime() / 86400;
     if (gDailyLastDay[playerid] == today) {
@@ -476,7 +549,10 @@ CMD:quest(playerid, params[])
     if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pID] <= 0)
         return SendErrorMessage(playerid, "Kamu harus login terlebih dahulu.");
 
-    if (!gDailyLoaded[playerid]) KajurDaily_Load(playerid);
+    if (!gDailyLoaded[playerid]) {
+        KajurDaily_Load(playerid);
+        return SendErrorMessage(playerid, "Data misi harian sedang dimuat dari server, coba lagi 1 detik.");
+    }
     KajurDaily_EnsureDay(playerid);
 
     new s1[32], s2[32];

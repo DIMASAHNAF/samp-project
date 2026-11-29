@@ -55,6 +55,7 @@ new gKPhone_CallStartSec[MAX_PLAYERS] = {0, ...};
 static bool:gKPhone_HasProp[MAX_PLAYERS] = {false, ...};
 static bool:gKPhone_HasAnim[MAX_PLAYERS] = {false, ...};
 static gKPhone_LastEmoteTick[MAX_PLAYERS] = {0, ...};
+static gKPhone_SOSTick[MAX_PLAYERS] = {0, ...};
 
 // Global static bezel, screen, status icons, app icons & micro-labels (0 idle PTDs!)
 static Text:gKPhone_Decor[KPHONE_MAX_DECOR];
@@ -91,18 +92,22 @@ KPhone_SyncHandProp(playerid, bool:forCall = false)
             ClearAnimations(playerid, 1);
             gKPhone_HasAnim[playerid] = false;
         }
-        SetPlayerAttachedObject(playerid, KPHONE_ATTACH_SLOT, KPHONE_PROP_MODEL, 6,
-            0.085, 0.028, 0.005, -18.0, 90.0, 8.0, 0.88, 0.88, 0.88);
-        gKPhone_HasProp[playerid] = true;
+        if (!IsPlayerAttachedObjectSlotUsed(playerid, KPHONE_ATTACH_SLOT) || gKPhone_HasProp[playerid]) {
+            SetPlayerAttachedObject(playerid, KPHONE_ATTACH_SLOT, KPHONE_PROP_MODEL, 6,
+                0.085, 0.028, 0.005, -18.0, 90.0, 8.0, 0.88, 0.88, 0.88);
+            gKPhone_HasProp[playerid] = true;
+        }
         SetPlayerSpecialAction(playerid, SPECIAL_ACTION_USECELLPHONE);
         return 1;
     }
 
     if (gKPhone_Open[playerid]) {
         // Browsing / texting smartphone on-foot: Left Hand (bone 5) + Coplook_watch glancing at phone screen!
-        SetPlayerAttachedObject(playerid, KPHONE_ATTACH_SLOT, KPHONE_PROP_MODEL, 5,
-            0.082, 0.036, 0.005, -82.0, 12.0, 16.0, 0.88, 0.88, 0.88);
-        gKPhone_HasProp[playerid] = true;
+        if (!IsPlayerAttachedObjectSlotUsed(playerid, KPHONE_ATTACH_SLOT) || gKPhone_HasProp[playerid]) {
+            SetPlayerAttachedObject(playerid, KPHONE_ATTACH_SLOT, KPHONE_PROP_MODEL, 5,
+                0.082, 0.036, 0.005, -82.0, 12.0, 16.0, 0.88, 0.88, 0.88);
+            gKPhone_HasProp[playerid] = true;
+        }
         ApplyAnimation(playerid, "COP_AMBIENT", "Coplook_watch", 4.1, 0, 0, 0, 1, 0, 1);
         gKPhone_HasAnim[playerid] = true;
         return 1;
@@ -424,6 +429,9 @@ KajurPhone_Open(playerid, targetScreen = KPHONE_SCR_HOME)
     if (!gKPhone_GlobalCreated) KPhone_CreateGlobal();
     CallLocalFunction("KajurPhonePop_Hide", "d", playerid);
 
+    CallLocalFunction("KajurSuite_CloseOthers", "dd", playerid, 0);
+    CallLocalFunction("KajurTab_Close", "dd", playerid, 0);
+    CallLocalFunction("KajurVehStor_Close", "dd", playerid, 0);
     if (g_KajurInvOpen[playerid]) KajurInv_Close(playerid, false);
     if (g_KajurRadialOpen[playerid]) CallLocalFunction("KajurRadial_Close", "dd", playerid, 0);
     if (gKPhone_Open[playerid]) KajurPhone_Close(playerid, false);
@@ -544,7 +552,12 @@ KajurPhone_RefreshDynamic(playerid)
 Dialog:KPhoneSOS(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
+    if (PlayerData[playerid][pMuted])
+        return SendErrorMessage(playerid, "Kamu sedang terkena mute.");
+    if (GetTickCount() - gKPhone_SOSTick[playerid] < 60000)
+        return ShowKajurToast(playerid, TOAST_WARNING, "COOLDOWN 911", "Tunggu 60 detik sebelum mengirim panggilan darurat lagi.", 3500);
 
+    gKPhone_SOSTick[playerid] = GetTickCount();
     new Float:x, Float:y, Float:z;
     GetPlayerPos(playerid, x, y, z);
     new loc[32];
@@ -553,19 +566,19 @@ Dialog:KPhoneSOS(playerid, response, listitem, inputtext[])
     if (listitem == 0) {
         CallLocalFunction("KajurDispatch_Add", "dds", 0, playerid, "Panggilan darurat 911 Polisi via Smartphone");
         foreach (new i : Player) {
-            if (IsPlayerConnected(i) && GetFactionType(i) == FACTION_POLICE) {
+            if (IsPlayerConnected(i) && PlayerData[i][pOnDuty] && GetFactionType(i) == FACTION_POLICE) {
                 SendClientMessageEx(i, X11_LIGHTBLUE, "[911 SOS - GREEN LINE OS] "YELLOW"%s (#%d) "WHITE"membutuhkan POLISI di "RED"%s"WHITE"!", ReturnName(playerid, 0), PlayerData[playerid][pPhone], loc);
             }
         }
-        ShowKajurToast(playerid, TOAST_INFO, "911 POLISI", "Sinyal darurat dikirim ke seluruh unit SAPD & MDT Dispatch!", 4500);
+        ShowKajurToast(playerid, TOAST_INFO, "911 POLISI", "Sinyal darurat dikirim ke seluruh unit SAPD On-Duty & MDT Dispatch!", 4500);
     } else {
         CallLocalFunction("KajurDispatch_Add", "dds", 1, playerid, "Panggilan darurat 911 Medis via Smartphone");
         foreach (new i : Player) {
-            if (IsPlayerConnected(i) && GetFactionType(i) == FACTION_MEDIC) {
+            if (IsPlayerConnected(i) && PlayerData[i][pOnDuty] && GetFactionType(i) == FACTION_MEDIC) {
                 SendClientMessageEx(i, COLOR_HOSPITAL, "[911 SOS - GREEN LINE OS] "YELLOW"%s (#%d) "WHITE"membutuhkan MEDIS di "RED"%s"WHITE"!", ReturnName(playerid, 0), PlayerData[playerid][pPhone], loc);
             }
         }
-        ShowKajurToast(playerid, TOAST_INFO, "911 MEDIS", "Sinyal darurat dikirim ke seluruh unit SAFD & MDT Dispatch!", 4500);
+        ShowKajurToast(playerid, TOAST_INFO, "911 MEDIS", "Sinyal darurat dikirim ke seluruh unit SAFD On-Duty & MDT Dispatch!", 4500);
     }
     return 1;
 }
@@ -576,7 +589,7 @@ Dialog:KPhoneSuperApps(playerid, response, listitem, inputtext[])
     KajurPhone_Close(playerid, true);
     switch (listitem) {
         case 0: CallLocalFunction("cmd_ojol", "ds", playerid, "\1");
-        case 1: CallLocalFunction("cmd_saham", "ds", playerid, "\1");
+        case 1: CallLocalFunction("cmd_trading", "ds", playerid, "\1");
         case 2: CallLocalFunction("cmd_olx", "ds", playerid, "\1");
         case 3: CallLocalFunction("cmd_citypass", "ds", playerid, "\1");
         case 4: CallLocalFunction("cmd_panduan", "ds", playerid, "\1");
@@ -643,7 +656,8 @@ Dialog:KPhoneGPSMain(playerid, response, listitem, inputtext[])
                 "WHITE"Bandara Internasional LSIA\t%s\n\
                 "WHITE"Lapas Los Santos (LS Prison)\t%s\n\
                 "WHITE"Mechanic Center & Modshop\t%s\n\
-                "WHITE"Newbie School & Gereja Jefferson\t%s",
+                "WHITE"Newbie School\t%s\n\
+                "WHITE"Gereja Jefferson\t%s",
                 GetLocation(1554.39, -1675.56, 16.20),
                 GetLocation(627.39, -571.73, 17.91),
                 GetLocation(1172.50, -1323.39, 15.40),
@@ -656,7 +670,8 @@ Dialog:KPhoneGPSMain(playerid, response, listitem, inputtext[])
                 GetLocation(1642.20, -2238.50, 13.49),
                 GetLocation(1797.89, -1578.88, 14.09),
                 GetLocation(2427.53, -2089.87, 13.55),
-                GetLocation(690.52, -1275.95, 13.56)
+                GetLocation(690.52, -1275.95, 13.56),
+                GetLocation(2243.95, -1322.59, 23.98)
             );
             Dialog_Show(playerid, KPhoneGPSInstansi, DIALOG_STYLE_TABLIST_HEADERS, "GPS - Instansi & Layanan Publik", str, "Pasang GPS", "Kembali");
         }
@@ -739,7 +754,7 @@ Dialog:KPhoneGPSMain(playerid, response, listitem, inputtext[])
                 "Pembersih Kaca Gedung", "Penyelam Komersial (Salvage)"
             };
             static const Float:sjPos[10][3] = {
-                { 1764.80, -1703.20, 13.55 },
+                { 1765.50, -1895.80, 13.56 },
                 { 1001.46, -1350.41, 13.33 },
                 { 1383.34, -1573.38, 13.55 },
                 { 2233.06, -2185.02, 13.54 },
@@ -782,14 +797,14 @@ Dialog:KPhoneGPSInstansi(playerid, response, listitem, inputtext[])
 {
     if (!response) return KajurPhone_OpenGPS(playerid);
 
-    static const instNames[13][36] = {
+    static const instNames[14][36] = {
         "Kantor Polisi LSPD (SAPD HQ)", "Kantor Polisi Dilimore", "Rumah Sakit All Saints (ASGH)",
         "Fire House SAFD", "Bank of Los Santos", "Balai Kota / City Hall",
         "Kantor SANews Studio", "DMV (SIM & Plat)", "Pusat Asuransi Kendaraan",
         "Bandara Internasional LSIA", "Lapas Los Santos (Prison)", "Mechanic Center & Modshop",
-        "Newbie School"
+        "Newbie School", "Gereja Jefferson"
     };
-    static const Float:instPos[13][3] = {
+    static const Float:instPos[14][3] = {
         { 1554.39, -1675.56, 16.20 },
         {  627.39,  -571.73, 17.91 },
         { 1172.50, -1323.39, 15.40 },
@@ -802,9 +817,10 @@ Dialog:KPhoneGPSInstansi(playerid, response, listitem, inputtext[])
         { 1642.20, -2238.50, 13.49 },
         { 1797.89, -1578.88, 14.09 },
         { 2427.53, -2089.87, 13.55 },
-        {  690.52, -1275.95, 13.56 }
+        {  690.52, -1275.95, 13.56 },
+        { 2243.95, -1322.59, 23.98 }
     };
-    if (listitem < 0 || listitem >= 13) return 1;
+    if (listitem < 0 || listitem >= 14) return 1;
 
     SetPlayerWaypoint(playerid, instNames[listitem], instPos[listitem][0], instPos[listitem][1], instPos[listitem][2]);
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
@@ -908,7 +924,7 @@ Dialog:KPhoneGPSJobs(playerid, response, listitem, inputtext[])
             "Pembersih Kaca Gedung", "Penyelam Komersial (Salvage)"
         };
         static const Float:sjPos[10][3] = {
-            { 1764.80, -1703.20, 13.55 },
+            { 1765.50, -1895.80, 13.56 },
             { 1001.46, -1350.41, 13.33 },
             { 1383.34, -1573.38, 13.55 },
             { 2233.06, -2185.02, 13.54 },
@@ -964,6 +980,7 @@ hook OnPlayerConnect(playerid)
     gKPhone_HasProp[playerid] = false;
     gKPhone_HasAnim[playerid] = false;
     gKPhone_LastEmoteTick[playerid] = 0;
+    gKPhone_SOSTick[playerid] = 0;
     gKPhone_MiniTime[playerid] = PlayerText:INVALID_TEXT_DRAW;
     gKPhone_BigClock[playerid] = PlayerText:INVALID_TEXT_DRAW;
     gKPhone_SubInfo[playerid] = PlayerText:INVALID_TEXT_DRAW;

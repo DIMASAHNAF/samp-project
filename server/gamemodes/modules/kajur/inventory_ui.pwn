@@ -260,17 +260,17 @@ stock KajurInv_Close(playerid, bool:cancelSelect = true)
     TextDrawHideForPlayer(playerid, gKInv_BtnClose);
 
     for (new s = 0; s < KINV_SLOTS_PAGE; s++) {
-        PlayerTextDrawDestroy(playerid, gKInv_SlotModel[playerid][s]);
-        PlayerTextDrawDestroy(playerid, gKInv_SlotQty[playerid][s]);
-        PlayerTextDrawDestroy(playerid, gKInv_SlotName[playerid][s]);
+        if (gKInv_SlotModel[playerid][s] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_SlotModel[playerid][s]); gKInv_SlotModel[playerid][s] = PlayerText:INVALID_TEXT_DRAW; }
+        if (gKInv_SlotQty[playerid][s] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_SlotQty[playerid][s]); gKInv_SlotQty[playerid][s] = PlayerText:INVALID_TEXT_DRAW; }
+        if (gKInv_SlotName[playerid][s] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_SlotName[playerid][s]); gKInv_SlotName[playerid][s] = PlayerText:INVALID_TEXT_DRAW; }
     }
-    PlayerTextDrawDestroy(playerid, gKInv_HeaderInfo[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_WeightText[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_WeightBar[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_SkinPreview[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_CharName[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_DetailText[playerid]);
-    PlayerTextDrawDestroy(playerid, gKInv_BtnAmt[playerid]);
+    if (gKInv_HeaderInfo[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_HeaderInfo[playerid]); gKInv_HeaderInfo[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_WeightText[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_WeightText[playerid]); gKInv_WeightText[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_WeightBar[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_WeightBar[playerid]); gKInv_WeightBar[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_SkinPreview[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_SkinPreview[playerid]); gKInv_SkinPreview[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_CharName[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_CharName[playerid]); gKInv_CharName[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_DetailText[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_DetailText[playerid]); gKInv_DetailText[playerid] = PlayerText:INVALID_TEXT_DRAW; }
+    if (gKInv_BtnAmt[playerid] != PlayerText:INVALID_TEXT_DRAW) { PlayerTextDrawDestroy(playerid, gKInv_BtnAmt[playerid]); gKInv_BtnAmt[playerid] = PlayerText:INVALID_TEXT_DRAW; }
 
     gKInv_Open[playerid] = false;
     g_KajurInvOpen[playerid] = false;
@@ -451,10 +451,12 @@ static KajurInv_PopulatePage(playerid)
 
 stock KajurInv_Open(playerid)
 {
-    if (!IsPlayerConnected(playerid))
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || PlayerData[playerid][pCuffed])
         return 0;
 
     if (!gKInv_GlobalCreated) KInv_CreateGlobal();
+    CallLocalFunction("KajurSuite_CloseOthers", "dd", playerid, 0);
+    CallLocalFunction("KajurVehStor_Close", "dd", playerid, 0);
     if (g_KajurPhoneOpen[playerid]) CallLocalFunction("KajurPhone_ForceClose", "d", playerid);
     if (gKInv_Open[playerid]) KajurInv_Close(playerid, false);
 
@@ -590,14 +592,18 @@ stock KajurInv_Open(playerid)
 Dialog:KInvSetAmount(playerid, response, listitem, inputtext[])
 {
     if (response) {
-        new amt = strval(inputtext);
-        if (amt < 0) amt = 0;
-        if (amt > 500000) amt = 500000;
-        gKInv_PresetAmt[playerid] = amt;
-        if (amt > 0) {
-            ShowKajurToast(playerid, TOAST_INFO, "AMOUNT DIATUR", sprintf("Jumlah cepat diatur ke %d (berlaku untuk Drop/Give).", amt), 3000);
+        if (isnull(inputtext) || !IsNumeric(inputtext)) {
+            ShowKajurToast(playerid, TOAST_ERROR, "INPUT INVALID", "Masukkan angka murni (0 untuk reset).", 3000);
         } else {
-            ShowKajurToast(playerid, TOAST_INFO, "AMOUNT RESET", "Jumlah cepat direset ke mode tanya otomatis.", 2800);
+            new amt = strval(inputtext);
+            if (amt < 0) amt = 0;
+            if (amt > 500000) amt = 500000;
+            gKInv_PresetAmt[playerid] = amt;
+            if (amt > 0) {
+                ShowKajurToast(playerid, TOAST_INFO, "AMOUNT DIATUR", sprintf("Jumlah cepat diatur ke %d (berlaku untuk Drop/Give).", amt), 3000);
+            } else {
+                ShowKajurToast(playerid, TOAST_INFO, "AMOUNT RESET", "Jumlah cepat direset ke mode tanya otomatis.", 2800);
+            }
         }
     }
 
@@ -675,9 +681,9 @@ Dialog:KInvGiveCashTarget(playerid, response, listitem, inputtext[])
         return Dialog_Show(playerid, KInvGiveCashTarget, DIALOG_STYLE_INPUT, "Give Cash (Uang Tunai)",
             ""RED"Error: Input tidak valid!\n\n"WHITE"Masukkan "YELLOW"ID atau Nama Player"WHITE" di sekitarmu:", "Lanjut", "Batal");
 
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid))
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || !SQL_IsCharacterLogged(targetid))
         return Dialog_Show(playerid, KInvGiveCashTarget, DIALOG_STYLE_INPUT, "Give Cash (Uang Tunai)",
-            ""RED"Error: Player tidak ditemukan!\n\n"WHITE"Masukkan "YELLOW"ID atau Nama Player"WHITE" yang valid:", "Lanjut", "Batal");
+            ""RED"Error: Player tidak ditemukan atau belum login!\n\n"WHITE"Masukkan "YELLOW"ID atau Nama Player"WHITE" yang valid:", "Lanjut", "Batal");
 
     if (targetid == playerid)
         return Dialog_Show(playerid, KInvGiveCashTarget, DIALOG_STYLE_INPUT, "Give Cash (Uang Tunai)",
@@ -702,15 +708,23 @@ Dialog:KInvGiveCashAmount(playerid, response, listitem, inputtext[])
     if (!response)
         return 1;
 
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || !IsPlayerNearPlayer(playerid, targetid, 6.0))
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || !SQL_IsCharacterLogged(targetid) || !IsPlayerNearPlayer(playerid, targetid, 6.0))
         return SendErrorMessage(playerid, "Player tujuan sudah pergi atau terlalu jauh.");
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || !SQL_IsCharacterLogged(playerid))
+        return SendErrorMessage(playerid, "Kamu tidak bisa memberikan uang dalam kondisi saat ini.");
+    if (isnull(inputtext) || !IsNumeric(inputtext))
+        return SendErrorMessage(playerid, "Masukkan nominal angka murni.");
 
     new amount = strval(inputtext);
     if (amount < 1 || amount > GetMoney(playerid))
         return SendErrorMessage(playerid, "Nominal tidak valid atau uang tunai kamu tidak mencukupi (Cash: %s).", FormatNumber(GetMoney(playerid)));
+    if (amount > (2147483647 - GetMoney(targetid)))
+        return SendErrorMessage(playerid, "Nominal melebihi batas uang tunai maksimal penerima.");
 
     GiveMoney(playerid, -amount);
     GiveMoney(targetid, amount);
+    SQL_SaveCharacter(playerid);
+    SQL_SaveCharacter(targetid);
 
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
     PlayerPlaySound(targetid, 1057, 0.0, 0.0, 0.0);
@@ -761,6 +775,8 @@ public KajurInv_OnClickTD(playerid, Text:clickedid)
 {
     if (!gKInv_Open[playerid])
         return 0;
+    if (Dialog_Opened(playerid))
+        return 1;
 
     if (clickedid == Text:INVALID_TEXT_DRAW) {
         // Ignore stale CancelSelectTextDraw bounce packets from a previous TextDraw UI (e.g. Radial Menu)
@@ -830,11 +846,13 @@ public KajurInv_OnClickTD(playerid, Text:clickedid)
         PlayerData[playerid][pInventoryItem] = itemid;
 
         if (clickedid == gKInv_BtnUse) {
-            new bool:opensPhone = (!strcmp(itemName, "Cellphone", true) || !strcmp(itemName, "GL Tablet", true));
+            if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured]) return SendErrorMessage(playerid, "Kamu tidak bisa menggunakan item sekarang.");
+            new bool:opensPhone = (!strcmp(itemName, "Cellphone", true) || !strcmp(itemName, "GL Tablet", true) || !strcmp(itemName, "Portable Radio", true));
             KajurInv_Close(playerid, !opensPhone);
             CallLocalFunction("OnPlayerUseInvItem", "dds", playerid, itemid, itemName);
             PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
         } else if (clickedid == gKInv_BtnGive) {
+            if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured]) return SendErrorMessage(playerid, "Kamu tidak bisa memberikan item sekarang.");
             if (!strcmp(itemName, "Kunci Gubuk")) return 1;
             if (!strcmp(itemName, "Mask") && PlayerData[playerid][pMaskOn])
                 return SendErrorMessage(playerid, "Lepas terlebih dahulu masker yang anda gunakan.");
@@ -842,6 +860,7 @@ public KajurInv_OnClickTD(playerid, Text:clickedid)
             KajurInv_Close(playerid, true);
             Dialog_Show(playerid, GiveItem, DIALOG_STYLE_INPUT, "Give Item", "Please enter the name or the ID of the player:", "Submit", "Cancel");
         } else if (clickedid == gKInv_BtnDrop) {
+            if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured]) return SendErrorMessage(playerid, "Kamu tidak bisa membuang item sekarang.");
             for (new i = 0; i < sizeof(g_aInventoryItems); i++) {
                 if (!strcmp(g_aInventoryItems[i][e_InventoryItem], itemName, true)) {
                     if (g_aInventoryItems[i][e_InventoryDrop] == false) {
@@ -907,7 +926,7 @@ public KajurInv_OnClickPlayerTD(playerid, PlayerText:playertextid)
 
 CMD:invgrid(playerid, params[])
 {
-    if (PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pInjured] || !IsPlayerSpawned(playerid) || IsPlayerInEvent(playerid))
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pInjured] || !IsPlayerSpawned(playerid) || IsPlayerInEvent(playerid))
         return SendErrorMessage(playerid, "You can't open your inventory right now.");
 
     KajurInv_Open(playerid);

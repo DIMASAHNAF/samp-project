@@ -24,13 +24,14 @@
 
 #define KVS_TYPE_GLOVEBOX       0
 #define KVS_TYPE_TRUNK          1
-#define KVS_MAX_PTD             68
+#define KVS_MAX_PTD             84
 #define KVS_ROWS_PER_PAGE       6
 #define KVS_MAX_SHARED_KEYS     3
 
 // Per-vehicle live states (0 DB overhead for temp keys/alarm/fake plate)
 static gKVeh_BusyBy[MAX_VEHICLES] = {INVALID_PLAYER_ID, ...};
 static gKVeh_SharedKey[MAX_VEHICLES][KVS_MAX_SHARED_KEYS];
+static gKVeh_KeyDbID[MAX_VEHICLES] = {0, ...};
 static gKVeh_AlarmUntil[MAX_VEHICLES] = {0, ...};
 static bool:gKVeh_HasFakePlate[MAX_VEHICLES] = {false, ...};
 static gKVeh_FakePlateStr[MAX_VEHICLES][16];
@@ -123,13 +124,39 @@ KajurVeh_HasKeyAccess(playerid, vehicleid)
     if (!IsValidVehicle(vehicleid)) return 0;
     new carid = Vehicle_GetID(vehicleid);
     if (carid != -1 && Vehicle_IsOwner(playerid, carid)) return 1;
-    new cid = PlayerData[playerid][pID];
-    if (cid > 0) {
-        for (new k = 0; k < KVS_MAX_SHARED_KEYS; k++) {
-            if (gKVeh_SharedKey[vehicleid][k] == cid) return 1;
+    if (carid != -1 && VehicleData[carid][cID] > 0 && gKVeh_KeyDbID[vehicleid] == VehicleData[carid][cID]) {
+        new cid = PlayerData[playerid][pID];
+        if (cid > 0) {
+            for (new k = 0; k < KVS_MAX_SHARED_KEYS; k++) {
+                if (gKVeh_SharedKey[vehicleid][k] == cid) return 1;
+            }
         }
     }
     return 0;
+}
+
+forward KajurVeh_HasKeyAccessPub(playerid, vehicleid);
+public KajurVeh_HasKeyAccessPub(playerid, vehicleid)
+{
+    return KajurVeh_HasKeyAccess(playerid, vehicleid);
+}
+
+forward KajurVehStor_OnVehDestroy(vehid);
+public KajurVehStor_OnVehDestroy(vehid)
+{
+    if (vehid < 1 || vehid >= MAX_VEHICLES) return 0;
+    new viewer = gKVeh_BusyBy[vehid];
+    if (viewer != INVALID_PLAYER_ID && IsPlayerConnected(viewer) && gKVS_Open[viewer] && gKVS_VehID[viewer] == vehid) {
+        KajurVehStor_Close(viewer, true);
+    }
+    gKVeh_BusyBy[vehid] = INVALID_PLAYER_ID;
+    gKVeh_KeyDbID[vehid] = 0;
+    gKVeh_AlarmUntil[vehid] = 0;
+    gKVeh_HasFakePlate[vehid] = false;
+    gKVeh_FakePlateStr[vehid][0] = EOS;
+    gKVeh_FakePlateExp[vehid] = 0;
+    for (new k = 0; k < KVS_MAX_SHARED_KEYS; k++) gKVeh_SharedKey[vehid][k] = 0;
+    return 1;
 }
 
 static KVS_FindRearBumperVeh(playerid)
@@ -459,7 +486,8 @@ static KVS_Render(playerid)
 
 // ========================= OPEN / CLOSE DUAL-PANEL STORAGE =========================
 
-KajurVehStor_Close(playerid, bool:cancelSel = true)
+forward KajurVehStor_Close(playerid, bool:cancelSel);
+public KajurVehStor_Close(playerid, bool:cancelSel)
 {
     if (!gKVS_Open[playerid]) return 0;
 
@@ -508,7 +536,7 @@ public KajurVehStor_Open(playerid, storType, bool:policeRaid)
     }
 
     new carid = Vehicle_GetID(vehid);
-    if (carid == -1 || VehicleData[carid][cID] <= 0)
+    if (carid == -1 || VehicleData[carid][cID] <= 0 || (!policeRaid && VehicleData[carid][cOwner] <= 0))
         return SendErrorMessage(playerid, "Kendaraan ini tidak memiliki bagasi permanen.");
 
     // Security & anti-abuse checks
@@ -559,28 +587,75 @@ public KajurVehStor_Open(playerid, storType, bool:policeRaid)
 
 // ========================= TRANSFER EXECUTION (ANTI-DUPE ATOMIC) =========================
 
+static bool:KVS_RevalidateSession(playerid)
+{
+    if (!gKVS_Open[playerid] || !IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid)) return false;
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1) {
+        KajurVehStor_Close(playerid, true);
+        SendErrorMessage(playerid, "Akses bagasi dibatalkan karena kondisi karakter.");
+        return false;
+    }
+    new carid = gKVS_CarSlot[playerid];
+    new vehid = gKVS_VehID[playerid];
+    if (carid < 0 || !Iter_Contains(DynamicVehicles, carid) || !IsValidVehicle(vehid) || VehicleData[carid][cVehicle] != vehid) {
+        KajurVehStor_Close(playerid, true);
+        SendErrorMessage(playerid, "Kendaraan bagasi tidak lagi valid.");
+        return false;
+    }
+    if (GetVehicleVirtualWorld(vehid) != GetPlayerVirtualWorld(playerid)) {
+        KajurVehStor_Close(playerid, true);
+        SendErrorMessage(playerid, "Kendaraan berpindah virtual world.");
+        return false;
+    }
+    if (gKVS_Type[playerid] == KVS_TYPE_GLOVEBOX) {
+        if (!IsPlayerInVehicle(playerid, vehid) || GetPlayerVehicleSeat(playerid) > 1) {
+            KajurVehStor_Close(playerid, true);
+            SendErrorMessage(playerid, "Kamu harus duduk di kursi depan kendaraan ini.");
+            return false;
+        }
+    } else {
+        new Float:vx, Float:vy, Float:vz;
+        GetVehiclePos(vehid, vx, vy, vz);
+        if (GetPlayerState(playerid) != PLAYER_STATE_ONFOOT || !IsPlayerInRangeOfPoint(playerid, 7.0, vx, vy, vz)) {
+            KajurVehStor_Close(playerid, true);
+            SendErrorMessage(playerid, "Kamu terlalu jauh dari bagasi kendaraan.");
+            return false;
+        }
+    }
+    if (!gKVS_PoliceRaid[playerid]) {
+        if (VehicleData[carid][cOwner] <= 0 || (VehicleData[carid][cLocked] && !KajurVeh_HasKeyAccess(playerid, vehid))) {
+            KajurVehStor_Close(playerid, true);
+            SendErrorMessage(playerid, "Bagasi terkunci atau kamu tidak punya kunci.");
+            return false;
+        }
+    }
+    return true;
+}
+
 static KVS_ExecuteStore(playerid, invSlot, qty)
 {
-    if (!gKVS_Open[playerid] || invSlot < 0 || invSlot >= MAX_INVENTORY) return 0;
+    if (!KVS_RevalidateSession(playerid)) return 0;
+    if (invSlot < 0 || invSlot >= MAX_INVENTORY) return 0;
     if (!InventoryData[playerid][invSlot][invExists] || InventoryData[playerid][invSlot][invQuantity] < qty || qty < 1)
         return SendErrorMessage(playerid, "Jumlah item di tas tidak mencukupi!");
 
     new carid = gKVS_CarSlot[playerid];
     new vehid = gKVS_VehID[playerid];
-    if (carid == -1 || !IsValidVehicle(vehid)) return 0;
 
     new itemName[36], itemModel = InventoryData[playerid][invSlot][invModel];
     strunpack(itemName, InventoryData[playerid][invSlot][invItem]);
 
-    // Block storing bound tablet or heavy items in Glovebox
-    if (!strcmp(itemName, "GL Tablet", true))
-        return SendErrorMessage(playerid, "GL Tablet pribadi tidak bisa disimpan ke bagasi.");
+    // Block storing bound items or heavy items in Glovebox
+    if (!strcmp(itemName, "GL Tablet", true) || !strcmp(itemName, "Kunci Gubuk", true))
+        return SendErrorMessage(playerid, "Item pribadi (%s) tidak bisa disimpan ke bagasi.", itemName);
+    if (!strcmp(itemName, "Mask", true) && PlayerData[playerid][pMaskOn])
+        return SendErrorMessage(playerid, "Lepas terlebih dahulu masker yang sedang dipakai.");
     if (gKVS_Type[playerid] == KVS_TYPE_GLOVEBOX && !KVS_IsSmallGloveboxItem(itemName))
         return SendErrorMessage(playerid, "Item terlalu besar untuk Glovebox! Simpan di Bagasi Belakang (Trunk).");
 
     new maxSlots = KVS_GetMaxSlots(GetVehicleModel(vehid), gKVS_Type[playerid]);
     // Check if item already exists in storage (stackable) or needs a new slot
-    new q[256];
+    new q[512];
     mysql_format(g_iHandle, q, sizeof(q),
         "SELECT `id` FROM `kajur_veh_storage` WHERE `veh_db_id` = %d AND `stor_type` = %d AND `item_name` = '%e' LIMIT 1",
         VehicleData[carid][cID], gKVS_Type[playerid], itemName);
@@ -591,15 +666,18 @@ static KVS_ExecuteStore(playerid, invSlot, qty)
     if (!hasStack && gKVS_RightTotalCount[playerid] >= maxSlots)
         return SendErrorMessage(playerid, "Slot %s sudah penuh (%d/%d)!", (gKVS_Type[playerid] == KVS_TYPE_GLOVEBOX) ? "Glovebox" : "Bagasi", gKVS_RightTotalCount[playerid], maxSlots);
 
-    // Atomic: remove from player FIRST, then upsert into MySQL
-    Inventory_Remove(playerid, itemName, qty);
-
+    // Insert/update MySQL FIRST and verify no SQL error BEFORE removing from player!
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_veh_storage` (`veh_db_id`, `stor_type`, `item_name`, `item_model`, `quantity`) VALUES (%d, %d, '%e', %d, %d) \
          ON DUPLICATE KEY UPDATE `quantity` = `quantity` + %d",
         VehicleData[carid][cID], gKVS_Type[playerid], itemName, itemModel, qty, qty);
     new Cache:ins = mysql_query(g_iHandle, q);
+    new err = mysql_errno(g_iHandle);
     cache_delete(ins);
+    if (err != 0)
+        return SendErrorMessage(playerid, "Gagal menyimpan item ke bagasi (DB Error).");
+
+    Inventory_Remove(playerid, itemName, qty);
 
     PlayerPlaySound(playerid, 1083, 0.0, 0.0, 0.0);
     ShowKajurToast(playerid, TOAST_SUCCESS, "ITEM DISIMPAN", sprintf("Menyimpan %dx %s ke %s.", qty, itemName, (gKVS_Type[playerid] == KVS_TYPE_GLOVEBOX) ? "Glovebox" : "Bagasi"), 3000);
@@ -610,13 +688,17 @@ static KVS_ExecuteStore(playerid, invSlot, qty)
 
 static KVS_ExecuteTake(playerid, rowIdx, qty)
 {
-    if (!gKVS_Open[playerid] || rowIdx < 0 || rowIdx >= KVS_ROWS_PER_PAGE) return 0;
+    if (!KVS_RevalidateSession(playerid)) return 0;
+    if (rowIdx < 0 || rowIdx >= KVS_ROWS_PER_PAGE) return 0;
     new dbid = gKVS_RightDBID[playerid][rowIdx];
+    new carid = gKVS_CarSlot[playerid];
     if (dbid <= 0 || qty < 1) return 0;
 
-    // Live DB verify exact quantity (prevents stale UI exploit)
-    new q[220];
-    mysql_format(g_iHandle, q, sizeof(q), "SELECT `item_name`, `item_model`, `quantity` FROM `kajur_veh_storage` WHERE `id` = %d LIMIT 1", dbid);
+    // Live DB verify exact quantity AND ownership (prevents stale UI exploit)
+    new q[512];
+    mysql_format(g_iHandle, q, sizeof(q),
+        "SELECT `item_name`, `item_model`, `quantity` FROM `kajur_veh_storage` WHERE `id` = %d AND `veh_db_id` = %d LIMIT 1",
+        dbid, VehicleData[carid][cID]);
     new Cache:res = mysql_query(g_iHandle, q);
     if (cache_num_rows() == 0) {
         cache_delete(res);
@@ -637,9 +719,9 @@ static KVS_ExecuteTake(playerid, rowIdx, qty)
     }
 
     if (qty >= dbQty) {
-        mysql_format(g_iHandle, q, sizeof(q), "DELETE FROM `kajur_veh_storage` WHERE `id` = %d", dbid);
+        mysql_format(g_iHandle, q, sizeof(q), "DELETE FROM `kajur_veh_storage` WHERE `id` = %d AND `veh_db_id` = %d", dbid, VehicleData[carid][cID]);
     } else {
-        mysql_format(g_iHandle, q, sizeof(q), "UPDATE `kajur_veh_storage` SET `quantity` = `quantity` - %d WHERE `id` = %d", qty, dbid);
+        mysql_format(g_iHandle, q, sizeof(q), "UPDATE `kajur_veh_storage` SET `quantity` = `quantity` - %d WHERE `id` = %d AND `veh_db_id` = %d", qty, dbid, VehicleData[carid][cID]);
     }
     new Cache:upd = mysql_query(g_iHandle, q);
     cache_delete(upd);
@@ -656,6 +738,8 @@ static KVS_ExecuteTake(playerid, rowIdx, qty)
 Dialog:KVSQtyPrompt(playerid, response, listitem, inputtext[])
 {
     if (!response || !gKVS_Open[playerid]) return 1;
+    if (isnull(inputtext) || !IsNumeric(inputtext))
+        return SendErrorMessage(playerid, "Masukkan angka jumlah yang valid!");
     new qty = strval(inputtext);
     if (qty < 1) return SendErrorMessage(playerid, "Masukkan jumlah minimal 1.");
 
@@ -817,6 +901,7 @@ CMD:bagikunci(playerid, params[])
     for (new k = 0; k < KVS_MAX_SHARED_KEYS; k++) {
         if (gKVeh_SharedKey[vehid][k] == 0) {
             gKVeh_SharedKey[vehid][k] = tcid;
+            gKVeh_KeyDbID[vehid] = VehicleData[carid][cID];
             ShowKajurToast(playerid, TOAST_SUCCESS, "KUNCI DIBAGIKAN", sprintf("Kunci cadangan diserahkan ke %s (tidak bisa jual mobil).", ReturnName(targetid, 0)), 4500);
             ShowKajurToast(targetid, TOAST_SUCCESS, "TERIMA KUNCI MOBIL", sprintf("%s meminjamkan kunci mobil padamu (/kunci, /bagasi).", ReturnName(playerid, 0)), 4500);
             return 1;
@@ -860,8 +945,10 @@ CMD:kunci(playerid, params[])
 
 CMD:belifakeplate(playerid, params[])
 {
-    if (PlayerData[playerid][pInjured] || PlayerData[playerid][pCuffed] || PlayerData[playerid][pJailTime] > 0)
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid) || PlayerData[playerid][pInjured] || PlayerData[playerid][pCuffed] || PlayerData[playerid][pJailTime] > 0)
         return SendErrorMessage(playerid, "Kamu tidak bisa membeli Fake Plate dalam kondisi ini.");
+    if (CallLocalFunction("KajurBM_IsNear", "df", playerid, 8.0) == 0 && AccountData[playerid][pAdmin] < 5)
+        return SendErrorMessage(playerid, "Item Fake Plate hanya dapat dibeli di dekat Broker Black Market!");
     if (GetMoney(playerid) < 350)
         return SendErrorMessage(playerid, "Harga item Fake Plate di pasar gelap adalah $350 cash.");
     if (Inventory_Add(playerid, "Fake Plate", 19942, 1) == -1)
@@ -873,15 +960,19 @@ CMD:belifakeplate(playerid, params[])
 
 CMD:pasangplatpalsu(playerid, params[])
 {
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured])
+        return SendErrorMessage(playerid, "Kamu tidak bisa memasang plat palsu saat ini.");
     if (IsPlayerInAnyVehicle(playerid))
         return SendErrorMessage(playerid, "Turun dulu dari kendaraan untuk memasang plat palsu.");
     if (Inventory_Count(playerid, "Fake Plate") < 1)
-        return SendErrorMessage(playerid, "Kamu butuh item Fake Plate (beli via /belifakeplate seharga $350).");
+        return SendErrorMessage(playerid, "Kamu butuh item Fake Plate (beli di Black Market via /belifakeplate).");
 
     new vehid = GetNearestVehicleToPlayer(playerid, 4.5, false);
     new carid = Vehicle_GetID(vehid);
     if (carid == -1 || !IsValidVehicle(vehid))
         return SendErrorMessage(playerid, "Berdiri dekat kendaraan untuk memasang plat palsu.");
+    if (!KajurVeh_HasKeyAccess(playerid, vehid))
+        return SendErrorMessage(playerid, "Kamu harus menjadi pemilik atau memegang kunci kendaraan ini!");
 
     new fPlate[12];
     if (!isnull(params) && strlen(params) >= 3 && strlen(params) <= 8) {
@@ -903,10 +994,17 @@ CMD:pasangplatpalsu(playerid, params[])
 
 CMD:lepasplat(playerid, params[])
 {
-    new vehid = IsPlayerInAnyVehicle(playerid) ? GetPlayerVehicleID(playerid) : GetNearestVehicleToPlayer(playerid, 4.5, false);
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured])
+        return SendErrorMessage(playerid, "Kamu tidak bisa melepas plat saat ini.");
+    if (IsPlayerInAnyVehicle(playerid))
+        return SendErrorMessage(playerid, "Turun dulu dari kendaraan untuk melepas plat nomor.");
+
+    new vehid = GetNearestVehicleToPlayer(playerid, 4.5, false);
     new carid = Vehicle_GetID(vehid);
     if (carid == -1 || !gKVeh_HasFakePlate[vehid])
         return SendErrorMessage(playerid, "Kendaraan ini tidak memakai plat palsu.");
+    if (!KajurVeh_HasKeyAccess(playerid, vehid) && !(GetFactionType(playerid) == FACTION_POLICE && PlayerData[playerid][pOnDuty]))
+        return SendErrorMessage(playerid, "Kamu tidak memiliki izin untuk melepas plat kendaraan ini!");
 
     gKVeh_HasFakePlate[vehid] = false;
     gKVeh_FakePlateStr[vehid][0] = EOS;
@@ -1024,5 +1122,11 @@ hook OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
         gKVS_OpenTick[playerid] = GetTickCount();
         SelectTextDraw(playerid, 0x52FF2EFF);
     }
+    return 1;
+}
+
+hook OnVehicleDeath(vehicleid, killerid)
+{
+    KajurVehStor_OnVehDestroy(vehicleid);
     return 1;
 }

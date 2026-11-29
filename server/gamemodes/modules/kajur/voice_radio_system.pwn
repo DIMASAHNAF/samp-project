@@ -357,7 +357,7 @@ static GLRadio_TuneIn(playerid, freq)
     gRadio_LastFreqMem[playerid] = freq;
     GLRadio_SaveState(playerid);
 
-    if (SvGetVersion(playerid) != 0) {
+    if (SvGetVersion(playerid) != 0 && gRadio_PowerOn[playerid] && gRadio_Battery[playerid] > 0 && (Inventory_HasItem(playerid, "Portable Radio") || PlayerData[playerid][pFaction] != -1)) {
         new slot = GLRadio_GetOrCreateStream(freq);
         if (slot != -1) {
             SvAttachListenerToStream(gRadioStreams[slot][rsStream], playerid);
@@ -435,6 +435,8 @@ static GLVoice_InitPlayer(playerid)
     if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid))
         return 0;
 
+    GLRadio_LeaveStream(playerid);
+
     if (gVoice_LocalStream[playerid] == SV_NULL && SvGetVersion(playerid) != 0) {
         gVoice_LocalStream[playerid] = SvCreateDLStreamAtPlayer(gVoice_Distances[gVoice_Mode[playerid]], SV_INFINITY, playerid, 0x39FF14FF, "Proximity");
         if (SvHasMicro(playerid)) {
@@ -471,6 +473,9 @@ public GLRadio_OnStateLoaded(playerid, raceCheck)
         cache_get_value_int(0, "last_freq", lf);
         gRadio_Battery[playerid] = clamp(bat, 0, 100);
         gRadio_LastFreqMem[playerid] = lf;
+        if (gRadio_Battery[playerid] <= 0 && gRadio_PowerOn[playerid]) {
+            GLRadio_SetPower(playerid, false);
+        }
     } else {
         gRadio_Battery[playerid] = 100;
         gRadio_LastFreqMem[playerid] = PlayerData[playerid][pChannel];
@@ -480,6 +485,24 @@ public GLRadio_OnStateLoaded(playerid, raceCheck)
 }
 
 // ========================= PUBLIC EXPORTS FOR RRP, HT UI & DONATE =========================
+
+forward GLRadio_OnItemRemoved(playerid);
+public GLRadio_OnItemRemoved(playerid)
+{
+    if (!IsPlayerConnected(playerid)) return 0;
+    if (!Inventory_HasItem(playerid, "Portable Radio") && PlayerData[playerid][pFaction] == -1) {
+        GLRadio_SetPower(playerid, false);
+        GLRadio_LeaveStream(playerid);
+        CallLocalFunction("GLRadioHT_Close", "dd", playerid, 1);
+    }
+    return 1;
+}
+
+forward GLRadio_IsReceivingFreq(playerid, freq);
+public GLRadio_IsReceivingFreq(playerid, freq)
+{
+    return (IsPlayerConnected(playerid) && freq > 0 && gRadio_PowerOn[playerid] && gRadio_Battery[playerid] > 0 && gRadio_ActiveFreq[playerid] == freq) ? 1 : 0;
+}
 
 forward GLRadio_GetPower(playerid);
 public GLRadio_GetPower(playerid)
@@ -672,7 +695,11 @@ public SV_VOID:OnPlayerActivationKeyPress(SV_UINT:playerid, SV_UINT:keyid)
             gVoice_LocalSpeaking[playerid] = true;
         }
     } else if (keyid == GLVOICE_KEY_RADIO && gRadio_PowerOn[playerid] && gRadio_Battery[playerid] > 0 && gRadio_ActiveFreq[playerid] > 0) {
+        if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pJailTime] > 0)
+            return;
         if (!Inventory_HasItem(playerid, "Portable Radio") && PlayerData[playerid][pFaction] == -1)
+            return;
+        if (!GLRadio_CanSpeakOnFreq(playerid, gRadio_ActiveFreq[playerid]))
             return;
 
         new SV_GSTREAM:st = SV_NULL;
@@ -840,11 +867,19 @@ Dialog:GLRadio_SetupInput(playerid, response, listitem, inputtext[])
         format(gCustomRadios[owned][crPin], 16, "%s", newPin);
         format(gCustomRadios[owned][crLabel], 32, "%s", newLabel);
 
-        new q[256];
+        new q[512];
         mysql_format(g_iHandle, q, sizeof(q),
             "UPDATE `kajur_custom_radios` SET `pin_code` = '%e', `label` = '%e' WHERE `freq` = '%d'",
             newPin, newLabel, gCustomRadios[owned][crFreq]);
         mysql_tquery(g_iHandle, q);
+
+        // Kick other active listeners on the changed PIN frequency so they must re-authenticate
+        foreach (new p : Player) {
+            if (IsPlayerConnected(p) && p != playerid && gRadio_ActiveFreq[p] == gCustomRadios[owned][crFreq] && AccountData[p][pAdmin] < 5) {
+                GLRadio_TuneIn(p, 0);
+                ShowKajurToast(p, TOAST_WARNING, "PIN RADIO DIUBAH", "Pemilik mengubah PIN frekuensi ini. Silakan masukkan PIN baru!", 4000);
+            }
+        }
 
         SendCustomMessage(playerid, "RADIO", "Private Radio %d MHz diperbarui | PIN: {39FF14}%s"WHITE" | Label: %s.", gCustomRadios[owned][crFreq], newPin, newLabel);
         return 1;
@@ -858,12 +893,14 @@ Dialog:GLRadio_SetupInput(playerid, response, listitem, inputtext[])
         return SendErrorMessage(playerid, "Panjang Kode PIN harus antara 4 - 12 karakter!");
 
     if (mode == 1) {
-        // Family radio (1000 - 1999, free for Gang leader)
+        // Family radio (1000 - 1999 except 1922 GOV, free for Gang leader)
         if (PlayerData[playerid][pFaction] == -1 || GetFactionType(playerid) != FACTION_GANG)
             return SendErrorMessage(playerid, "Khusus Family resmi (Badside).");
+        if (PlayerData[playerid][pFactionRank] < FactionData[PlayerData[playerid][pFaction]][factionRanks] - 1)
+            return SendErrorMessage(playerid, "Hanya Leader / Wakil Family yang dapat mengatur frekuensi & kode PIN Family.");
 
-        if (freq < 1000 || freq > 1999)
-            return SendErrorMessage(playerid, "Frekuensi Family harus antara 1000 - 1999 MHz!");
+        if (freq < 1000 || freq > 1999 || freq == 1922)
+            return SendErrorMessage(playerid, "Frekuensi Family harus antara 1000 - 1999 MHz (selain 1922 GOV)!");
 
         new fsql = GetFactionSQLID(playerid);
         new taken = GLRadio_FindByFreq(freq);
@@ -871,7 +908,7 @@ Dialog:GLRadio_SetupInput(playerid, response, listitem, inputtext[])
             return SendErrorMessage(playerid, "Frekuensi %d MHz sudah dipakai Family lain!", freq);
 
         new existingFam = GLRadio_FindByOwnerFaction(fsql);
-        new q[320];
+        new q[512];
         if (existingFam != -1 && existingFam != taken) {
             mysql_format(g_iHandle, q, sizeof(q), "DELETE FROM `kajur_custom_radios` WHERE `freq` = '%d'", gCustomRadios[existingFam][crFreq]);
             mysql_tquery(g_iHandle, q);
@@ -901,6 +938,8 @@ Dialog:GLRadio_SetupInput(playerid, response, listitem, inputtext[])
         SendCustomMessage(playerid, "RADIO", "Radio Family %d MHz berhasil disetel (PIN Sekutu: {39FF14}%s"WHITE").", freq, pin);
     } else if (mode == 2) {
         // Custom Private Radio (2000 - 9999, 250 Gold)
+        if (GLRadio_FindByOwnerChar(PlayerData[playerid][pID]) != -1)
+            return SendErrorMessage(playerid, "Kamu sudah memiliki Private Radio! Gunakan menu Edit untuk mengganti PIN/Nama.");
         if (freq < 2000 || freq > 9999)
             return SendErrorMessage(playerid, "Frekuensi Private Radio harus antara 2000 - 9999 MHz!");
 
@@ -926,7 +965,7 @@ Dialog:GLRadio_SetupInput(playerid, response, listitem, inputtext[])
         format(gCustomRadios[slot][crLabel], 32, "%s", label);
         gCustomRadios[slot][crCreatedAt] = gettime();
 
-        new q[320];
+        new q[512];
         mysql_format(g_iHandle, q, sizeof(q),
             "INSERT INTO `kajur_custom_radios` (`freq`, `owner_char_id`, `owner_name`, `faction_id`, `radio_type`, `pin_code`, `label`, `created_at`) VALUES ('%d', '%d', '%e', -1, 'CUSTOM', '%e', '%e', '%d')",
             freq, PlayerData[playerid][pID], NormalName(playerid), pin, label, gettime());

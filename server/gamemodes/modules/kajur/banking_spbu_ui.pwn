@@ -261,7 +261,13 @@ public KajurBank_Close(playerid, bool:cancelSelect)
 forward KajurBank_Open(playerid, bool:isBank);
 public KajurBank_Open(playerid, bool:isBank)
 {
-    if (!IsPlayerConnected(playerid) || !IsPlayerSpawned(playerid)) return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid)) return 0;
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+        return SendErrorMessage(playerid, "Tidak bisa mengakses Bank/ATM dalam kondisi saat ini.");
+    if (isBank && !IsPlayerInBank(playerid))
+        return SendErrorMessage(playerid, "Kamu tidak sedang berada di dalam Bank.");
+    if (!isBank && !IsPlayerInBank(playerid) && ATM_Nearest(playerid) == -1)
+        return SendErrorMessage(playerid, "Kamu tidak berada di dekat mesin ATM.");
 
     if (!PlayerData[playerid][pRekening]) {
         if (isBank) {
@@ -343,6 +349,14 @@ public KajurBank_Open(playerid, bool:isBank)
 
 static KBank_DoWithdraw(playerid, amount)
 {
+    if (!gKBank_Open[playerid] || !SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pJailTime] > 0) {
+        KajurBank_Close(playerid, true);
+        return 0;
+    }
+    if (!IsPlayerInBank(playerid) && ATM_Nearest(playerid) == -1) {
+        KajurBank_Close(playerid, true);
+        return SendErrorMessage(playerid, "Kamu sudah menjauh dari Bank/ATM.");
+    }
     if (amount < 1 || amount > 20000) {
         ShowKajurToast(playerid, TOAST_ERROR, "TARIK TUNAI", "Batas tarik tunai per transaksi adalah $1 - $20,000.", 3500);
         return 0;
@@ -351,8 +365,15 @@ static KBank_DoWithdraw(playerid, amount)
         ShowKajurToast(playerid, TOAST_ERROR, "SALDO KURANG", "Saldo rekening bank kamu tidak mencukupi!", 3500);
         return 0;
     }
+    if (amount > (2147483647 - GetMoney(playerid))) {
+        ShowKajurToast(playerid, TOAST_ERROR, "BATAS TUNAI", "Uang tunai sudah mendekati batas maksimal.", 3500);
+        return 0;
+    }
     PlayerData[playerid][pBankMoney] -= amount;
     GiveMoney(playerid, amount);
+    SQL_SaveCharacter(playerid);
+    Log_Write("logs/bank_log.txt", "[%s] WITHDRAW %s (CharID:%d): %s | BankRem: %s",
+        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], FormatNumber(amount), FormatNumber(PlayerData[playerid][pBankMoney]));
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
     ShowKajurToast(playerid, TOAST_SUCCESS, "TARIK TUNAI", sprintf("Berhasil tarik %s! Saldo: %s.", FormatNumber(amount), FormatNumber(PlayerData[playerid][pBankMoney])), 3500);
     KBank_RefreshDynamic(playerid);
@@ -368,7 +389,8 @@ Dialog:KBankNewRek(playerid, response, listitem, inputtext[])
 Dialog:KBankCustomWd(playerid, response, listitem, inputtext[])
 {
     if (response && !isnull(inputtext)) {
-        KBank_DoWithdraw(playerid, strval(inputtext));
+        if (!IsNumeric(inputtext)) ShowKajurToast(playerid, TOAST_ERROR, "TARIK TUNAI", "Masukkan nominal angka murni!", 3500);
+        else KBank_DoWithdraw(playerid, strval(inputtext));
     }
     if (gKBank_Open[playerid]) {
         gKBank_OpenTick[playerid] = GetTickCount();
@@ -380,15 +402,29 @@ Dialog:KBankCustomWd(playerid, response, listitem, inputtext[])
 Dialog:KBankCustomDep(playerid, response, listitem, inputtext[])
 {
     if (response && !isnull(inputtext)) {
-        new amt = strval(inputtext);
-        if (amt < 1 || amt > 100000) ShowKajurToast(playerid, TOAST_ERROR, "SETOR TUNAI", "Jumlah setor harus antara $1 - $100,000.", 3500);
-        else if (GetMoney(playerid) < amt) ShowKajurToast(playerid, TOAST_ERROR, "UANG KURANG", "Uang tunai di dompetmu tidak mencukupi.", 3500);
-        else {
-            GiveMoney(playerid, -amt);
-            PlayerData[playerid][pBankMoney] += amt;
-            PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
-            ShowKajurToast(playerid, TOAST_SUCCESS, "SETOR TUNAI", sprintf("Berhasil setor %s! Saldo: %s.", FormatNumber(amt), FormatNumber(PlayerData[playerid][pBankMoney])), 3500);
-            KBank_RefreshDynamic(playerid);
+        if (!gKBank_Open[playerid] || !SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pJailTime] > 0) {
+            KajurBank_Close(playerid, true);
+            return 1;
+        }
+        if (!gKBank_IsBank[playerid] || !IsPlayerInBank(playerid)) {
+            ShowKajurToast(playerid, TOAST_ERROR, "SETOR TUNAI", "Setor tunai hanya bisa dilakukan di kantor Bank!", 3500);
+        } else if (!IsNumeric(inputtext)) {
+            ShowKajurToast(playerid, TOAST_ERROR, "SETOR TUNAI", "Masukkan nominal angka murni!", 3500);
+        } else {
+            new amt = strval(inputtext);
+            if (amt < 1 || amt > 100000) ShowKajurToast(playerid, TOAST_ERROR, "SETOR TUNAI", "Jumlah setor harus antara $1 - $100,000.", 3500);
+            else if (GetMoney(playerid) < amt) ShowKajurToast(playerid, TOAST_ERROR, "UANG KURANG", "Uang tunai di dompetmu tidak mencukupi.", 3500);
+            else if (amt > (2147483647 - PlayerData[playerid][pBankMoney])) ShowKajurToast(playerid, TOAST_ERROR, "BATAS SALDO", "Nominal melebihi batas saldo rekening.", 3500);
+            else {
+                GiveMoney(playerid, -amt);
+                PlayerData[playerid][pBankMoney] += amt;
+                SQL_SaveCharacter(playerid);
+                Log_Write("logs/bank_log.txt", "[%s] DEPOSIT %s (CharID:%d): %s | BankNow: %s",
+                    ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], FormatNumber(amt), FormatNumber(PlayerData[playerid][pBankMoney]));
+                PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
+                ShowKajurToast(playerid, TOAST_SUCCESS, "SETOR TUNAI", sprintf("Berhasil setor %s! Saldo: %s.", FormatNumber(amt), FormatNumber(PlayerData[playerid][pBankMoney])), 3500);
+                KBank_RefreshDynamic(playerid);
+            }
         }
     }
     if (gKBank_Open[playerid]) {
@@ -401,18 +437,38 @@ Dialog:KBankCustomDep(playerid, response, listitem, inputtext[])
 Dialog:KBankTransfer(playerid, response, listitem, inputtext[])
 {
     if (response && !isnull(inputtext)) {
-        new targetid, amt;
-        if (sscanf(inputtext, "ud", targetid, amt) || targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid) {
-            ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Format: [ID/Nama Player] [Jumlah]", 3500);
-        } else if (amt < 1 || amt > PlayerData[playerid][pBankMoney]) {
-            ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Saldo bank tidak mencukupi!", 3500);
+        if (!gKBank_Open[playerid] || !SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pJailTime] > 0) {
+            KajurBank_Close(playerid, true);
+            return 1;
+        }
+        if (!IsPlayerInBank(playerid) && ATM_Nearest(playerid) == -1) {
+            ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Kamu harus berada di Bank atau dekat ATM.", 3500);
         } else {
-            PlayerData[playerid][pBankMoney] -= amt;
-            PlayerData[targetid][pBankMoney] += amt;
-            PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
-            ShowKajurToast(playerid, TOAST_SUCCESS, "TRANSFER BERHASIL", sprintf("Kirim %s ke %s.", FormatNumber(amt), ReturnName(targetid, 0)), 4000);
-            ShowKajurToast(targetid, TOAST_SUCCESS, "TRANSFER MASUK", sprintf("Terima %s dari %s.", FormatNumber(amt), ReturnName(playerid, 0)), 4000);
-            KBank_RefreshDynamic(playerid);
+            new tgtStr[32], amtStr[24], targetid, amt;
+            if (sscanf(inputtext, "s[32]s[24]", tgtStr, amtStr) || !IsNumeric(amtStr) || sscanf(tgtStr, "u", targetid)
+                || targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid || !SQL_IsCharacterLogged(targetid)) {
+                ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Format: [ID/Nama Player Online] [Angka Murni]", 3500);
+            } else if (PlayerData[targetid][pRekening] == 0) {
+                ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Penerima belum memiliki rekening bank.", 3500);
+            } else {
+                amt = strval(amtStr);
+                if (amt < 1 || amt > PlayerData[playerid][pBankMoney]) {
+                    ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Saldo bank tidak mencukupi!", 3500);
+                } else if (amt > (2147483647 - PlayerData[targetid][pBankMoney])) {
+                    ShowKajurToast(playerid, TOAST_ERROR, "TRANSFER", "Nominal melebihi batas saldo bank penerima!", 3500);
+                } else {
+                    PlayerData[playerid][pBankMoney] -= amt;
+                    PlayerData[targetid][pBankMoney] += amt;
+                    SQL_SaveCharacter(playerid);
+                    SQL_SaveCharacter(targetid);
+                    Log_Write("logs/transfer_log.txt", "[%s] [ATM/BANK] %s (CharID:%d) transferred %s -> %s (CharID:%d)",
+                        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], FormatNumber(amt), ReturnName(targetid, 0), PlayerData[targetid][pID]);
+                    PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
+                    ShowKajurToast(playerid, TOAST_SUCCESS, "TRANSFER BERHASIL", sprintf("Kirim %s ke %s.", FormatNumber(amt), ReturnName(targetid, 0)), 4000);
+                    ShowKajurToast(targetid, TOAST_SUCCESS, "TRANSFER MASUK", sprintf("Terima %s dari %s.", FormatNumber(amt), ReturnName(playerid, 0)), 4000);
+                    KBank_RefreshDynamic(playerid);
+                }
+            }
         }
     }
     if (gKBank_Open[playerid]) {
@@ -553,11 +609,15 @@ public KajurFuel_Close(playerid, bool:cancelSelect)
 forward KajurFuel_Open(playerid, pumpid);
 public KajurFuel_Open(playerid, pumpid)
 {
-    if (!IsPlayerConnected(playerid) || GetPlayerState(playerid) != PLAYER_STATE_DRIVER || pumpid == -1) return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || GetPlayerState(playerid) != PLAYER_STATE_DRIVER || pumpid == -1) return 0;
 
     new vehid = GetPlayerVehicleID(playerid);
+    new mdl = GetVehicleModel(vehid);
+    if (mdl == 481 || mdl == 509 || mdl == 510) return SendErrorMessage(playerid, "Sepeda tidak memerlukan bahan bakar!");
+
     new bizid = PumpData[pumpid][pumpBusiness];
     if (BusinessData[bizid][bizSeal] == 1) return SendErrorMessage(playerid, "SPBU ini sedang disegel oleh pihak berwenang.");
+    if (PumpData[pumpid][pumpRefilled]) return SendErrorMessage(playerid, "Pompa ini sedang dalam pengisian/maintenance.");
     if (PumpData[pumpid][pumpFuel] < 1) return SendErrorMessage(playerid, "Stok bensin di pompa ini sedang habis.");
     if (CoreVehicles[vehid][vehFuel] >= 99.0) {
         ShowKajurToast(playerid, TOAST_INFO, "SPBU GREEN LINE", "Tangki bahan bakar kendaraanmu sudah penuh!", 3000);
@@ -642,14 +702,19 @@ public KajurFuel_Open(playerid, pumpid)
 
 static KFuel_DoFill(playerid, Float:addPct)
 {
+    if (!gKFuel_Open[playerid] || GetPlayerState(playerid) != PLAYER_STATE_DRIVER) {
+        KajurFuel_Close(playerid, true);
+        return 0;
+    }
     new vehid = GetPlayerVehicleID(playerid);
     new pumpid = gKFuel_PumpID[playerid];
-    if (!IsValidVehicle(vehid) || pumpid == -1 || Pump_Nearest(playerid) == -1) {
+    if (!IsValidVehicle(vehid) || pumpid == -1 || Pump_Nearest(playerid) != pumpid || PumpData[pumpid][pumpRefilled]) {
         KajurFuel_Close(playerid, true);
         return 0;
     }
 
     new Float:cur = CoreVehicles[vehid][vehFuel];
+    if (cur < 0.0) cur = 0.0;
     new Float:need = 100.0 - cur;
     if (need <= 0.5) {
         ShowKajurToast(playerid, TOAST_INFO, "SPBU GREEN LINE", "Tangki bensin sudah penuh (100%)!", 2800);
@@ -784,17 +849,17 @@ static KPay_Refresh(playerid)
     GetSalaryMoney(playerid, sal);
     new facSal = (GetFactionType(playerid) != FACTION_GANG && PlayerData[playerid][pFaction] != -1 && PlayerData[playerid][pDutyTime] > 0) ? (PlayerData[playerid][pDutyTime] * 5) : 0;
     new parkFee = (!House_GetCount(playerid) && Vehicle_GetCount(playerid) > 0) ? (Vehicle_GetCount(playerid) * 10) : 0;
-    new estNet = sal + facSal + 20 - parkFee;
+    new estNet = sal + facSal + 20 - parkFee - 10;
 
     if (gKPay_PTD_Sub[playerid] != PlayerText:INVALID_TEXT_DRAW) {
         PlayerTextDrawSetString(playerid, gKPay_PTD_Sub[playerid], sprintf("%s  -  REK #%d", ReturnName(playerid, 0), PlayerData[playerid][pRekening]));
     }
     if (gKPay_PTD_Lines[playerid] != PlayerText:INVALID_TEXT_DRAW) {
-        PlayerTextDrawSetString(playerid, gKPay_PTD_Lines[playerid], "Gaji Kerja / Sidejob~n~~n~Gaji Faksi (Duty)~n~~n~Bunga Bank (Est.)~n~~n~Biaya Parkir~n~~n~Saldo Bank Saat Ini");
+        PlayerTextDrawSetString(playerid, gKPay_PTD_Lines[playerid], "Gaji Kerja / Sidejob~n~~n~Gaji Faksi (Duty)~n~~n~Bunga Bank (Est.)~n~~n~Parkir & Pajak~n~~n~Saldo Bank Saat Ini");
     }
     if (gKPay_PTD_Vals[playerid] != PlayerText:INVALID_TEXT_DRAW) {
         PlayerTextDrawSetString(playerid, gKPay_PTD_Vals[playerid],
-            sprintf("~g~%s~n~~n~~g~%s~n~~n~~g~~h~+$10 - $50~n~~n~~r~-%s~n~~n~~w~%s",
+            sprintf("~g~%s~n~~n~~g~%s~n~~n~~g~~h~+$10 - $50~n~~n~~r~-%s (+Pajak)~n~~n~~w~%s",
             FormatNumber(sal), FormatNumber(facSal), FormatNumber(parkFee), FormatNumber(PlayerData[playerid][pBankMoney])));
     }
     if (gKPay_PTD_Total[playerid] != PlayerText:INVALID_TEXT_DRAW) {
@@ -907,11 +972,16 @@ public KajurPay_Open(playerid)
 
 static KPay_ExecuteClaim(playerid)
 {
+    if (!SQL_IsCharacterLogged(playerid)) return 0;
+    if (PlayerData[playerid][pRekening] == 0) {
+        ShowKajurToast(playerid, TOAST_ERROR, "SLIP GAJI", "Buat rekening bank terlebih dahulu (/newrek) untuk mencairkan gaji!", 4000);
+        return 0;
+    }
     if (!PlayerData[playerid][pCanPaycheck]) {
         ShowKajurToast(playerid, TOAST_WARNING, "SLIP GAJI", sprintf("Belum waktunya paycheck (%d/60 menit bermain).", PlayerData[playerid][pMinutes]), 3500);
         return 0;
     }
-    if (PlayerData[playerid][pVipTime] == 0 && PlayerData[playerid][pVip] != 4 && !IsPlayerInBank(playerid) && ATM_Nearest(playerid) == -1) {
+    if (Inventory_GetVipTier(playerid) == 0 && !IsPlayerInBank(playerid) && ATM_Nearest(playerid) == -1) {
         ShowKajurToast(playerid, TOAST_ERROR, "SLIP GAJI", "Kunjungi Bank atau ATM untuk mencairkan gaji (kecuali VIP).", 4000);
         return 0;
     }
@@ -926,11 +996,17 @@ static KPay_ExecuteClaim(playerid)
 
     PlayerData[playerid][pMinutes] = 0;
     PlayerData[playerid][pCanPaycheck] = 0;
-    PlayerData[playerid][pBankMoney] += ((paycheck + facSal) - (parkFee + tax));
+    new delta = (paycheck + facSal) - (parkFee + tax);
+    if (delta < 0 && PlayerData[playerid][pBankMoney] + delta < 0) {
+        PlayerData[playerid][pBankMoney] = 0;
+    } else {
+        PlayerData[playerid][pBankMoney] += delta;
+    }
     GivePlayerSalary(playerid);
     if (--PlayerData[playerid][pJobLeave] <= 0) PlayerData[playerid][pJobLeave] = 0;
     PlayerData[playerid][pDutyTime] = 0;
     Tax_AddPercent(parkFee + tax);
+    SQL_SaveCharacter(playerid);
 
     new totalGain = sal + paycheck + facSal - parkFee - tax;
     PlayerPlaySound(playerid, 5201, 0.0, 0.0, 0.0);
@@ -1090,3 +1166,10 @@ CMD:slipgaji(playerid, params[])
 
 CMD:gaji(playerid, params[])
     return KajurPay_Open(playerid);
+
+CMD:bank(playerid, params[])
+{
+    if (!IsPlayerInBank(playerid))
+        return SendErrorMessage(playerid, "Kamu tidak sedang berada di dalam Bank.");
+    return KajurBank_Open(playerid, true);
+}

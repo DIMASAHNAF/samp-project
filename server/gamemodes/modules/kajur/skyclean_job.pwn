@@ -63,6 +63,16 @@ static const gKSC_Buildings[KSC_BUILDING_COUNT][eKSCBuilding] = {
 // Per-player Job State
 static bool:gKSC_OnDuty[MAX_PLAYERS] = {false, ...};
 static gKSC_VanVeh[MAX_PLAYERS] = {INVALID_VEHICLE_ID, ...};
+
+forward KajurSkyClean_OwnsVeh(vehid);
+public KajurSkyClean_OwnsVeh(vehid)
+{
+    if (vehid < 1 || vehid >= MAX_VEHICLES) return 0;
+    foreach (new p : Player) {
+        if (IsPlayerConnected(p) && gKSC_VanVeh[p] == vehid) return 1;
+    }
+    return 0;
+}
 static gKSC_TargetBld[MAX_PLAYERS] = {-1, ...};
 static gKSC_LastBld[MAX_PLAYERS] = {-1, ...};
 static gKSC_Floor[MAX_PLAYERS] = {0, ...};          // 0..2

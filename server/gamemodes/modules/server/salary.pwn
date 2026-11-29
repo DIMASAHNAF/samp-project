@@ -30,8 +30,8 @@ AddPlayerSalary(userid, salary, issuer[]) {
         salary = 0;
     }
 
-    new query[255];
-    mysql_format(g_iHandle, query,sizeof(query),"INSERT INTO `salary` SET `LinkID`='%d', `Money`='%d', `Issue`='%s', `Date`=UNIX_TIMESTAMP()", PlayerData[userid][pID], salary, issuer);
+    new query[384];
+    mysql_format(g_iHandle, query, sizeof(query), "INSERT INTO `salary` SET `LinkID`='%d', `Money`='%d', `Issue`='%e', `Date`=UNIX_TIMESTAMP()", PlayerData[userid][pID], salary, issuer);
     mysql_tquery(g_iHandle, query, "OnSalaryAdded", "d", userid);
     return 1;
 }

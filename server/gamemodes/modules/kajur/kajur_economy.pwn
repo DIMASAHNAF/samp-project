@@ -805,6 +805,9 @@ public KajurEco_OnClickPTD(playerid, PlayerText:playertextid)
                 gKOjol_Orders[idx][kojUsed] = false;
                 DisablePlayerCheckpoint(playerid);
                 CallLocalFunction("KajurPass_AddXP", "dds", playerid, 30, "Pengantaran Ojol Selesai");
+                CallLocalFunction("KajurOnb_Advance", "dd", playerid, 5);
+                SQL_SaveCharacter(cust);
+                SQL_SaveCharacter(playerid);
 
                 ShowKajurToast(playerid, TOAST_SUCCESS, "ORDER SELESAI!", sprintf("Upah +%s diterima! (+30 City Pass XP)", FormatNumber(fare)), 4500);
                 gKOjol_RateDriverCid[cust] = PlayerData[playerid][pID];

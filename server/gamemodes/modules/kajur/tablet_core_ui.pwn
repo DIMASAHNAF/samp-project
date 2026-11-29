@@ -84,6 +84,8 @@ static bool:gKTab_BillOnlyAccess[MAX_PLAYERS] = {false, ...};
 static bool:gKTab_PropAttached[MAX_PLAYERS] = {false, ...};
 static bool:gKTab_NavVisible[MAX_PLAYERS][KTAB_NAV_COUNT];
 static bool:gKTab_ActVisible[MAX_PLAYERS][KTAB_ACT_COUNT];
+static gKTab_TransferTick[MAX_PLAYERS] = {0, ...};
+static gKTab_911Tick[MAX_PLAYERS] = {0, ...};
 
 // Mapped Resto POS State
 static gKResto_CartSlot[MAX_PLAYERS][KTAB_POS_MAX_CART];
@@ -663,10 +665,13 @@ static KTab_RenderCiv_City(playerid)
     KTab_SetRightHeader(playerid, "DARURAT 911 & GPS LOKASI PENTING");
 
     new elecBiz = -1, martBiz = -1;
+    new Float:px, Float:py, Float:pz, Float:bestElecD = 99999.0, Float:bestMartD = 99999.0;
+    GetPlayerPos(playerid, px, py, pz);
     for (new i = 0; i < MAX_BUSINESSES; i++) {
         if (!BusinessData[i][bizExists] || BusinessData[i][bizLocked] || BusinessData[i][bizSeal]) continue;
-        if (BusinessData[i][bizType] == 8 && elecBiz == -1) elecBiz = i;
-        if (BusinessData[i][bizType] == 1 && martBiz == -1) martBiz = i;
+        new Float:bd = VectorSize(px - BusinessData[i][bizPos][0], py - BusinessData[i][bizPos][1], pz - BusinessData[i][bizPos][2]);
+        if (BusinessData[i][bizType] == 8 && bd < bestElecD) { bestElecD = bd; elecBiz = i; }
+        if (BusinessData[i][bizType] == 1 && bd < bestMartD) { bestMartD = bd; martBiz = i; }
     }
 
     new cleanResto[28];
@@ -810,6 +815,7 @@ static KTab_RenderResto(playerid)
                 }
             }
             gKTab_RowCount[playerid] = shown;
+            gKTab_TotalItems[playerid] = KRESTO_MENU_COUNT;
             if (gKTab_SelRow[playerid] >= shown) gKTab_SelRow[playerid] = 0;
 
             new cartTot = KResto_CartTotal(playerid);
@@ -1138,7 +1144,11 @@ static KTab_AllocPTDs(playerid)
 forward KajurTab_Open(playerid, mode, startTab);
 public KajurTab_Open(playerid, mode, startTab)
 {
-    if (!IsPlayerConnected(playerid) || !IsPlayerSpawned(playerid)) return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid)) return 0;
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0) {
+        ShowKajurToast(playerid, TOAST_ERROR, "AKSES DIBLOKIR", "Tidak bisa membuka Tablet saat sekarat, diborgol, atau dipenjara!", 3500);
+        return 0;
+    }
 
     // Strictly Isolated Role Access Gates:
     //  1. Tablet Warga (Mode 0): Requires Kajur Tablet item (except Tab 1 Billing which is always open)
@@ -1241,24 +1251,43 @@ Dialog:KTabAdminMDT(playerid, response, listitem, inputtext[])
 Dialog:KTabTransfer(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
-    new targetid, amount;
-    if (sscanf(inputtext, "ud", targetid, amount))
-        return ShowKajurToast(playerid, TOAST_ERROR, "FORMAT SALAH", "Format: [ID/Nama Player] [Nominal]", 3500);
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid)
-        return ShowKajurToast(playerid, TOAST_ERROR, "TARGET INVALID", "Player tujuan tidak valid atau sedang offline.", 3500);
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pHospital] != -1 || PlayerData[playerid][pJailTime] > 0)
+        return ShowKajurToast(playerid, TOAST_ERROR, "TIDAK VALID", "Tidak bisa transfer dalam kondisi saat ini.", 3500);
+    if (PlayerData[playerid][pRekening] == 0)
+        return ShowKajurToast(playerid, TOAST_ERROR, "TANPA REKENING", "Kamu belum memiliki rekening bank (/newrek di Bank).", 3500);
+    if (GetTickCount() - gKTab_TransferTick[playerid] < 3000)
+        return ShowKajurToast(playerid, TOAST_WARNING, "TERLALU CEPAT", "Tunggu 3 detik sebelum transfer berikutnya.", 3000);
+
+    new tgtStr[32], amtStr[24], targetid, amount;
+    if (sscanf(inputtext, "s[32]s[24]", tgtStr, amtStr) || !IsNumeric(amtStr) || sscanf(tgtStr, "u", targetid))
+        return ShowKajurToast(playerid, TOAST_ERROR, "FORMAT SALAH", "Format: [ID/Nama Player] [Nominal Angka Murni]", 3500);
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || targetid == playerid || !SQL_IsCharacterLogged(targetid))
+        return ShowKajurToast(playerid, TOAST_ERROR, "TARGET INVALID", "Player tujuan tidak valid atau belum login karakter.", 3500);
+    if (PlayerData[targetid][pRekening] == 0)
+        return ShowKajurToast(playerid, TOAST_ERROR, "TARGET TANPA REK", "Player tujuan belum memiliki rekening bank.", 3500);
+
+    amount = strval(amtStr);
     if (amount < 1 || amount > PlayerData[playerid][pBankMoney])
         return ShowKajurToast(playerid, TOAST_ERROR, "SALDO KURANG", "Saldo rekening bank kamu tidak mencukupi.", 3500);
+    if (amount > (2147483647 - PlayerData[targetid][pBankMoney]))
+        return ShowKajurToast(playerid, TOAST_ERROR, "BATAS SALDO", "Nominal melebihi batas maksimal saldo bank penerima.", 3500);
 
+    gKTab_TransferTick[playerid] = GetTickCount();
     PlayerData[playerid][pBankMoney] -= amount;
     PlayerData[targetid][pBankMoney] += amount;
+    SQL_SaveCharacter(playerid);
+    SQL_SaveCharacter(targetid);
+
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
     PlayerPlaySound(targetid, 1057, 0.0, 0.0, 0.0);
 
-    CallLocalFunction("KajurItemNotify_Show", "ddsdd", playerid, 0, "Transfer Bank", 1212, amount);
-    CallLocalFunction("KajurItemNotify_Show", "ddsdd", targetid, 1, "Transfer Masuk", 1212, amount);
+    CallLocalFunction("KajurItemNotif_Push", "dsddd", playerid, "Transfer Bank", 1212, amount, 0);
+    CallLocalFunction("KajurItemNotif_Push", "dsddd", targetid, "Transfer Masuk", 1212, amount, 1);
 
     ShowKajurToast(playerid, TOAST_SUCCESS, "TRANSFER SUKSES", sprintf("Transfer %s ke %s berhasil!", FormatNumber(amount), ReturnName(targetid, 0)), 4000);
     ShowKajurToast(targetid, TOAST_SUCCESS, "DANA MASUK BANK", sprintf("Terima transfer %s dari %s.", FormatNumber(amount), ReturnName(playerid, 0)), 4500);
+    Log_Write("logs/transfer_log.txt", "[%s] [GLTAB] %s (CharID:%d) transferred %s -> %s (CharID:%d)",
+        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], FormatNumber(amount), ReturnName(targetid, 0), PlayerData[targetid][pID]);
     return 1;
 }
 
@@ -1267,9 +1296,14 @@ Dialog:KTab911Msg(playerid, response, listitem, inputtext[])
     new dtype = GetPVarInt(playerid, "KTab_911Type");
     DeletePVar(playerid, "KTab_911Type");
     if (!response) return 1;
+    if (PlayerData[playerid][pMuted])
+        return ShowKajurToast(playerid, TOAST_ERROR, "DIMUTE", "Kamu sedang terkena mute.", 3500);
+    if (GetTickCount() - gKTab_911Tick[playerid] < 60000)
+        return ShowKajurToast(playerid, TOAST_WARNING, "COOLDOWN 911", "Tunggu 60 detik sebelum mengirim panggilan darurat lagi.", 3500);
 
+    gKTab_911Tick[playerid] = GetTickCount();
     new msg[80];
-    format(msg, sizeof(msg), isnull(inputtext) ? "Butuh bantuan darurat segera!" : inputtext);
+    format(msg, sizeof(msg), "%s", isnull(inputtext) ? "Butuh bantuan darurat segera!" : inputtext);
     KajurDispatch_Add(dtype, playerid, msg);
     ShowKajurToast(playerid, TOAST_SUCCESS, (dtype == KDISP_POLICE) ? "911 POLISI TERKIRIM" : "911 MEDIS TERKIRIM",
         "Panggilan darurat & lokasi GPS kamu telah masuk ke layar MDT Dispatch!", 5000);
@@ -1334,13 +1368,20 @@ Dialog:KRestoPickBuyer(playerid, response, listitem, inputtext[])
 Dialog:KRestoCustomBill(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
+    if ((g_KajurRestoRank[playerid] < 1 || !g_KajurRestoDuty[playerid]) && AccountData[playerid][pAdmin] < 5)
+        return ShowKajurToast(playerid, TOAST_ERROR, "AKSES DITOLAK", "Kamu harus On-Duty Resto!", 3500);
     new targetid = gKResto_SelNearPID[playerid];
-    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid))
+    if (targetid == INVALID_PLAYER_ID || !IsPlayerConnected(targetid) || !SQL_IsCharacterLogged(targetid))
         return ShowKajurToast(playerid, TOAST_ERROR, "PEMBELI OFFLINE", "Pembeli tidak ditemukan.", 3500);
+    if (!IsPlayerNearPlayer(playerid, targetid, 6.5) && targetid != playerid)
+        return ShowKajurToast(playerid, TOAST_ERROR, "TERLALU JAUH", "Pembeli sudah menjauh (> 6.5 meter)!", 3500);
 
-    new amt, reason[80];
-    if (sscanf(inputtext, "ds[80]", amt, reason))
-        return ShowKajurToast(playerid, TOAST_ERROR, "FORMAT SALAH", "Format: [Nominal] [Keterangan]", 3500);
+    new amtStr[24], reason[80];
+    if (sscanf(inputtext, "s[24]s[80]", amtStr, reason) || !IsNumeric(amtStr))
+        return ShowKajurToast(playerid, TOAST_ERROR, "FORMAT SALAH", "Format: [Nominal Angka] [Keterangan]", 3500);
+    new amt = strval(amtStr);
+    if (amt < 1 || amt > 10000)
+        return ShowKajurToast(playerid, TOAST_ERROR, "BATAS NOMINAL", "Tagihan custom Resto antara $1 - $10,000.", 3500);
 
     KajurBill_Create(playerid, targetid, KBILL_SRC_RESTO, 1, gKResto_Name, amt, reason);
     return 1;
@@ -1349,19 +1390,30 @@ Dialog:KRestoCustomBill(playerid, response, listitem, inputtext[])
 Dialog:KRestoWithdraw(playerid, response, listitem, inputtext[])
 {
     if (!response) return 1;
-    if (g_KajurRestoRank[playerid] < 4 && AccountData[playerid][pAdmin] < 5)
-        return ShowKajurToast(playerid, TOAST_ERROR, "AKSES DITOLAK", "Hanya Manager/Owner Resto yang bisa menarik Kas Resto!", 3500);
+    if ((g_KajurRestoRank[playerid] < 4 || !g_KajurRestoDuty[playerid]) && AccountData[playerid][pAdmin] < 5)
+        return ShowKajurToast(playerid, TOAST_ERROR, "AKSES DITOLAK", "Hanya Manager/Owner Resto yang sedang On-Duty yang bisa menarik Kas!", 3500);
+    if (PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || PlayerData[playerid][pJailTime] > 0)
+        return ShowKajurToast(playerid, TOAST_ERROR, "TIDAK VALID", "Tidak bisa menarik kas saat sekarat/diborgol/dipenjara!", 3500);
+    if (!IsPlayerInRangeOfPoint(playerid, 35.0, gKResto_Pos[0], gKResto_Pos[1], gKResto_Pos[2]) && AccountData[playerid][pAdmin] < 5)
+        return ShowKajurToast(playerid, TOAST_ERROR, "DI LUAR RESTO", "Kamu harus berada di area Restoran!", 3500);
+    if (isnull(inputtext) || !IsNumeric(inputtext))
+        return ShowKajurToast(playerid, TOAST_ERROR, "INPUT INVALID", "Masukkan nominal angka murni!", 3500);
 
     new amt = strval(inputtext);
     if (amt < 1 || amt > gKResto_Vault)
         return ShowKajurToast(playerid, TOAST_ERROR, "NOMINAL INVALID", sprintf("Saldo brankas saat ini hanya %s.", FormatNumber(gKResto_Vault)), 3500);
+    if (amt > (2147483647 - GetMoney(playerid)))
+        return ShowKajurToast(playerid, TOAST_ERROR, "BATAS UANG", "Nominal melebihi batas uang tunai maksimal.", 3500);
 
     gKResto_Vault -= amt;
     KajurResto_SaveConfig();
     GiveMoney(playerid, amt);
+    SQL_SaveCharacter(playerid);
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
     ShowKajurToast(playerid, TOAST_SUCCESS, "KAS DITARIK", sprintf("Berhasil menarik %s dari Brankas %s!", FormatNumber(amt), gKResto_Name), 4500);
     SendServerMessage(playerid, "[RESTO] Kamu menarik "GREEN"%s "WHITE"dari brankas "YELLOW"%s "WHITE"(sisa: "GREEN"%s"WHITE").", FormatNumber(amt), gKResto_Name, FormatNumber(gKResto_Vault));
+    Log_Write("logs/kajur_billing.txt", "[%s] RESTO WITHDRAW by %s (CharID:%d, Rank:%d) | Amount: %s | RemVault: %s",
+        ReturnDate(), ReturnName(playerid, 0), PlayerData[playerid][pID], g_KajurRestoRank[playerid], FormatNumber(amt), FormatNumber(gKResto_Vault));
     return 1;
 }
 
@@ -1420,27 +1472,27 @@ static KTab_HandleCivAction(playerid, actIdx)
                     CallLocalFunction("KajurDoc_Open", "dddd", playerid, playerid, sr, -1);
                 } else {
                     KajurTab_Close(playerid, false);
-                    CallLocalFunction("KajurStats_Open", "d", playerid);
+                    CallLocalFunction("KajurStats_Open", "dd", playerid, playerid);
                 }
             } else if (actIdx == 1) {
                 KajurTab_Close(playerid, false);
                 CallLocalFunction("KajurGarage_Open", "d", playerid);
             } else if (actIdx == 2) {
                 KajurTab_Close(playerid, false);
-                CallLocalFunction("KajurStats_Open", "d", playerid);
+                CallLocalFunction("KajurStats_Open", "dd", playerid, playerid);
             }
         }
         case 4: { // 911 & GPS
             if (actIdx == 0 && sr >= 0 && sr < gKTab_RowCount[playerid]) {
                 new code = gKTab_RowID[playerid][sr];
                 if (code == -10) {
-                    SetPlayerCheckpoint(playerid, gKResto_Pos[0], gKResto_Pos[1], gKResto_Pos[2], 4.0);
+                    SetPlayerWaypoint(playerid, gKResto_Name, gKResto_Pos[0], gKResto_Pos[1], gKResto_Pos[2]);
                     ShowKajurToast(playerid, TOAST_SUCCESS, "GPS RESTO AKTIF", sprintf("Rute dipasang ke %s!", gKResto_Name), 4000);
                 } else if (code == -11) {
-                    SetPlayerCheckpoint(playerid, KAIRPORT_GARKOT_X, KAIRPORT_GARKOT_Y, KAIRPORT_GARKOT_Z, 4.0);
+                    CallLocalFunction("KajurGarkot_SetWaypointDefault", "d", playerid);
                     ShowKajurToast(playerid, TOAST_SUCCESS, "GPS GARKOT AKTIF", "Rute dipasang ke Garasi Kota Bandara LS!", 4000);
                 } else if (code >= 0 && BusinessData[code][bizExists]) {
-                    SetPlayerCheckpoint(playerid, BusinessData[code][bizPos][0], BusinessData[code][bizPos][1], BusinessData[code][bizPos][2], 4.0);
+                    SetPlayerWaypoint(playerid, BusinessData[code][bizName], BusinessData[code][bizPos][0], BusinessData[code][bizPos][1], BusinessData[code][bizPos][2]);
                     ShowKajurToast(playerid, TOAST_SUCCESS, "GPS TERPASANG", sprintf("Rute dipasang ke %s.", BusinessData[code][bizName]), 4000);
                 }
             } else if (actIdx == 1) {
@@ -1675,6 +1727,10 @@ CMD:tab(playerid, params[]) return cmd_tablet(playerid, params);
 
 CMD:bill(playerid, params[])
 {
+    if (g_KajurTabletOpen[playerid] && gKTab_Mode[playerid] == KTAB_MODE_CIVILIAN && gKTab_Tab[playerid] == 1) {
+        KajurTab_Close(playerid, true);
+        return 1;
+    }
     KajurTab_Open(playerid, KTAB_MODE_CIVILIAN, 1);
     return 1;
 }
@@ -1724,6 +1780,8 @@ hook OnPlayerConnect(playerid)
     gKResto_CartCount[playerid] = 0;
     gKResto_NearCount[playerid] = 0;
     gKResto_SelNearPID[playerid] = INVALID_PLAYER_ID;
+    gKTab_TransferTick[playerid] = 0;
+    gKTab_911Tick[playerid] = 0;
 
     gKTab_AccentBar[playerid] = PlayerText:INVALID_TEXT_DRAW;
     gKTab_RingTint[playerid]  = PlayerText:INVALID_TEXT_DRAW;
@@ -1747,6 +1805,12 @@ hook OnPlayerDisconnect(playerid, reason)
 {
     if (g_KajurTabletOpen[playerid]) KajurTab_Close(playerid, false);
     KTab_DetachProp(playerid);
+    return 1;
+}
+
+hook OnPlayerDeath(playerid, killerid, reason)
+{
+    if (g_KajurTabletOpen[playerid]) KajurTab_Close(playerid, true);
     return 1;
 }
 

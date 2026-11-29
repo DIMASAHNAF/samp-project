@@ -345,11 +345,11 @@ public KajurShop_Close(playerid, bool:cancelSelect)
 forward KajurShop_Open(playerid, bizid);
 public KajurShop_Open(playerid, bizid)
 {
-    if (!IsPlayerConnected(playerid) || bizid == -1 || !BusinessData[bizid][bizExists]) return 0;
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured] || bizid == -1 || !BusinessData[bizid][bizExists]) return 0;
 
-    // Only replace supported visual catalog types (1,2,4,6,8,9); Clothes(3) & Furniture(7) use their specialized menus!
+    // Only replace supported visual catalog types (1,4,6,8,9); Clothes(3) & Furniture(7) use their specialized menus!
     new btype = BusinessData[bizid][bizType];
-    if (btype != 1 && btype != 2 && btype != 4 && btype != 6 && btype != 8 && btype != 9)
+    if (btype != 1 && btype != 4 && btype != 6 && btype != 8 && btype != 9)
         return 0;
 
     if (!gKShop_GCreated) KShop_CreateGlobal();
@@ -650,6 +650,11 @@ public KajurShow_Close(playerid, bool:cancelSelect)
 forward KajurShow_OpenFromCache(playerid);
 public KajurShow_OpenFromCache(playerid)
 {
+    if (!IsPlayerConnected(playerid) || !SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured]) return 0;
+    new did = PlayerData[playerid][pDealerEdit];
+    if (did < 0 || did >= MAX_DEALER || !DealershipData[did][dExists] || Dealer_Nearest(playerid) != did)
+        return SendErrorMessage(playerid, "Kamu tidak berada di dealer kendaraan yang valid.");
+
     new rows = cache_num_rows();
     if (!rows) return SendErrorMessage(playerid, "Tidak ada kendaraan di showroom dealer ini.");
 
@@ -726,13 +731,29 @@ public KajurShow_OpenFromCache(playerid)
 
 static KShow_Purchase(playerid)
 {
+    if (!SQL_IsCharacterLogged(playerid) || PlayerData[playerid][pCuffed] || PlayerData[playerid][pInjured]) return 0;
     new did = gKShow_DealerID[playerid];
     new idx = gKShow_CarIdx[playerid];
-    if (did == -1 || idx < 0 || idx >= gKShow_CarCount[playerid]) return 0;
+    if (did < 0 || did >= MAX_DEALER || !DealershipData[did][dExists] || Dealer_Nearest(playerid) != did || idx < 0 || idx >= gKShow_CarCount[playerid]) {
+        KajurShow_Close(playerid, true);
+        return 0;
+    }
+    if (DealershipData[did][dLock]) {
+        ShowKajurToast(playerid, TOAST_ERROR, "SHOWROOM TUTUP", "Dealer ini sedang terkunci / tutup!", 3500);
+        return 0;
+    }
+    if (DealershipData[did][dType] == 1 && Inventory_GetVipTier(playerid) == 0 && AccountData[playerid][pAdmin] < 5) {
+        ShowKajurToast(playerid, TOAST_ERROR, "KHUSUS VIP", "Dealer ini khusus untuk member VIP aktif!", 3500);
+        return 0;
+    }
 
     new mdl = gKShow_CarModel[playerid][idx];
     new prc = gKShow_CarPrice[playerid][idx];
     new pCol = gKShow_PaintID[gKShow_ColorIdx[playerid]];
+    if (prc < 1) {
+        ShowKajurToast(playerid, TOAST_ERROR, "HARGA INVALID", "Harga kendaraan ini tidak valid!", 3500);
+        return 0;
+    }
 
     if (DealershipData[did][dStock] < 1) {
         ShowKajurToast(playerid, TOAST_ERROR, "SHOWROOM", "Stok dealer ini sudah habis!", 3500);
@@ -744,8 +765,9 @@ static KShow_Purchase(playerid)
     }
 
     new maxVeh = MAX_PLAYER_VEHICLE;
-    if (PlayerData[playerid][pVipTime] > 0 && PlayerData[playerid][pVip] == 3) maxVeh = MAX_PLAYER_VEHICLE + 1;
-    else if (PlayerData[playerid][pVipTime] > 0 && PlayerData[playerid][pVip] == 4) maxVeh = MAX_PLAYER_VEHICLE + 2;
+    new vipTier = Inventory_GetVipTier(playerid);
+    if (vipTier == 3) maxVeh = MAX_PLAYER_VEHICLE + 1;
+    else if (vipTier == 4) maxVeh = MAX_PLAYER_VEHICLE + 2;
 
     if (Vehicle_GetCount(playerid) >= maxVeh) {
         ShowKajurToast(playerid, TOAST_ERROR, "SLOT PENUH", sprintf("Slot kendaraan kamu sudah penuh (%d/%d)!", Vehicle_GetCount(playerid), maxVeh), 4000);
@@ -760,6 +782,8 @@ static KShow_Purchase(playerid)
 
     GiveMoney(playerid, -prc);
     DealershipData[did][dStock]--;
+    Dealership_Save(did);
+    SQL_SaveCharacter(playerid);
     SetPlayerWaypoint(playerid, "Vehicle Spawn", DealershipData[did][dSpawnPos][0], DealershipData[did][dSpawnPos][1], DealershipData[did][dSpawnPos][2]);
 
     PlayerPlaySound(playerid, 5201, 0.0, 0.0, 0.0);
@@ -791,9 +815,13 @@ public KajurShopDealer_OnClickTD(playerid, Text:clickedid)
         if (clickedid == gKShop_BtnBuy) {
             new sel = gKShop_Selected[playerid];
             new bizid = gKShop_BizID[playerid];
+            if (bizid < 0 || bizid >= MAX_BUSINESSES || !BusinessData[bizid][bizExists] || Business_Inside(playerid) != bizid) {
+                KajurShop_Close(playerid, true);
+                return 1;
+            }
             new realSel = (BusinessData[bizid][bizType] == 6 || BusinessData[bizid][bizType] == 8) ? gKShop_ItemRealIdx[playerid][sel] : sel;
-            // If Lottery Ticket (type 1, slot 1), close shop cleanly so input dialog works smoothly
-            if (BusinessData[bizid][bizType] == 1 && sel == 1) {
+            // If Lottery Ticket (type 1, slot 1) or Change Phone Number (type 8, slot 6), close shop cleanly so input dialog works smoothly
+            if ((BusinessData[bizid][bizType] == 1 && sel == 1) || (BusinessData[bizid][bizType] == 8 && realSel == 6)) {
                 KajurShop_Close(playerid, true);
                 CallLocalFunction("dialog_BusinessBuy", "ddds", playerid, 1, realSel, "\1");
                 return 1;
@@ -806,19 +834,27 @@ public KajurShopDealer_OnClickTD(playerid, Text:clickedid)
         if (clickedid == gKShop_BtnBuyBank) {
             new sel = gKShop_Selected[playerid];
             new bizid = gKShop_BizID[playerid];
+            if (bizid < 0 || bizid >= MAX_BUSINESSES || !BusinessData[bizid][bizExists] || Business_Inside(playerid) != bizid) {
+                KajurShop_Close(playerid, true);
+                return 1;
+            }
             new realSel = (BusinessData[bizid][bizType] == 6 || BusinessData[bizid][bizType] == 8) ? gKShop_ItemRealIdx[playerid][sel] : sel;
             new price = gKShop_ItemPrices[playerid][sel];
             if (price < 1) return 1;
-            if (BusinessData[bizid][bizType] == 1 && sel == 1) {
-                ShowKajurToast(playerid, TOAST_INFO, "TIKET LOTRE", "Tiket lotre hanya dapat dibeli memakai uang tunai (CASH).", 3500);
+            if ((BusinessData[bizid][bizType] == 1 && sel == 1) || (BusinessData[bizid][bizType] == 8 && realSel == 6)) {
+                ShowKajurToast(playerid, TOAST_INFO, "PEMBAYARAN TUNAI", "Layanan ini hanya dapat dibeli memakai uang tunai (CASH).", 3500);
                 return 1;
             }
             if (PlayerData[playerid][pBankMoney] < price) {
                 ShowKajurToast(playerid, TOAST_ERROR, "SALDO BANK KURANG", sprintf("Butuh %s di rekening Bank (Saldo: %s).", FormatNumber(price), FormatNumber(PlayerData[playerid][pBankMoney])), 4000);
                 return 1;
             }
-            // Atomic Bank Settlement wrapper: zero cash drift, zero dupe/loss if purchase rejects!
             new beforeCash = PlayerData[playerid][pMoney];
+            if (price > (2147483647 - beforeCash)) {
+                ShowKajurToast(playerid, TOAST_ERROR, "BATAS TRANSAKSI", "Uang tunai terlalu penuh untuk memproses debit sementara.", 3500);
+                return 1;
+            }
+            // Atomic Bank Settlement wrapper: zero cash drift, zero dupe/loss if purchase rejects!
             PlayerData[playerid][pMoney] += price;
             CallLocalFunction("dialog_BusinessBuy", "ddds", playerid, 1, realSel, "\1");
             new spent = (beforeCash + price) - PlayerData[playerid][pMoney];
@@ -826,7 +862,12 @@ public KajurShopDealer_OnClickTD(playerid, Text:clickedid)
             ResetPlayerMoney(playerid);
             GivePlayerMoney(playerid, beforeCash);
             if (spent > 0) {
-                PlayerData[playerid][pBankMoney] -= spent;
+                if (spent > PlayerData[playerid][pBankMoney]) {
+                    PlayerData[playerid][pBankMoney] = 0;
+                } else {
+                    PlayerData[playerid][pBankMoney] -= spent;
+                }
+                SQL_SaveCharacter(playerid);
                 PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
                 ShowKajurToast(playerid, TOAST_SUCCESS, "BAYAR BANK SUKSES", sprintf("Beli %s (%s) via Bank berhasil!", gKShop_ItemNames[playerid][sel], FormatNumber(spent)), 3500);
             }

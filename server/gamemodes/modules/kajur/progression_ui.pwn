@@ -29,6 +29,7 @@ static gKPR_PassTab[MAX_PLAYERS] = {0, ...};  // 0 = Tier Rewards, 1 = Lencana P
 static gKPR_PassPage[MAX_PLAYERS] = {0, ...}; // 0 = Tier 1-5, 1 = Tier 6-10
 static gKPR_DailyXP[MAX_PLAYERS] = {0, ...};
 static gKPR_DailyDay[MAX_PLAYERS] = {0, ...};
+static bool:gKPR_DailyLoaded[MAX_PLAYERS] = {false, ...};
 
 static PlayerText:gKPR_TD[MAX_PLAYERS][KPR_MAX_PTD];
 static gKPR_TDCount[MAX_PLAYERS] = {0, ...};
@@ -90,21 +91,51 @@ static KPR_DestroyUI(playerid)
     return 1;
 }
 
-KajurProg_CloseUI(playerid, bool:cancelSel = true)
+forward KajurProg_CloseUI(playerid, bool:cancelSel);
+public KajurProg_CloseUI(playerid, bool:cancelSel)
 {
     if (gKPR_UIMode[playerid] == KPR_UI_NONE) return 0;
     KPR_DestroyUI(playerid);
     gKPR_UIMode[playerid] = KPR_UI_NONE;
+    g_KajurSuiteUIOpen[playerid] = false;
     KajurUI_SetModalBusy(playerid, false);
+    CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
     if (cancelSel && IsPlayerConnected(playerid)) CancelSelectTextDraw(playerid);
     return 1;
 }
 
 static KPR_ShowAll(playerid)
 {
+    g_KajurSuiteUIOpen[playerid] = true;
     KajurUI_SetModalBusy(playerid, true);
+    CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
     for (new i = 0; i < gKPR_TDCount[playerid]; i++) {
         if (gKPR_TD[playerid][i] != PlayerText:INVALID_TEXT_DRAW) PlayerTextDrawShow(playerid, gKPR_TD[playerid][i]);
+    }
+    return 1;
+}
+
+static KPR_SyncDailyXP(playerid)
+{
+    if (gKPR_DailyLoaded[playerid] || PlayerData[playerid][pID] <= 0) return 1;
+    gKPR_DailyLoaded[playerid] = true;
+    new y, mo, d;
+    getdate(y, mo, d);
+    new dayKey = (y * 10000) + (mo * 100) + d;
+    new q[160], dbXp = 0, dbDay = 0;
+    mysql_format(g_iHandle, q, sizeof(q), "SELECT `daily_xp`, `daily_xp_day` FROM `kajur_citypass` WHERE `char_id` = %d LIMIT 1", PlayerData[playerid][pID]);
+    new Cache:r = mysql_query(g_iHandle, q);
+    if (cache_num_rows() > 0) {
+        cache_get_value_name_int(0, "daily_xp", dbXp);
+        cache_get_value_name_int(0, "daily_xp_day", dbDay);
+    }
+    cache_delete(r);
+    if (dbDay == dayKey) {
+        gKPR_DailyDay[playerid] = dayKey;
+        gKPR_DailyXP[playerid] = dbXp;
+    } else {
+        gKPR_DailyDay[playerid] = dayKey;
+        gKPR_DailyXP[playerid] = 0;
     }
     return 1;
 }
@@ -116,18 +147,22 @@ public KajurPass_AddXP(playerid, amount, const reason[])
 {
     if (!IsPlayerConnected(playerid) || PlayerData[playerid][pID] <= 0 || amount <= 0) return 0;
 
+    KPR_SyncDailyXP(playerid);
+
     new y, mo, d;
     getdate(y, mo, d);
-    if (gKPR_DailyDay[playerid] != d) { gKPR_DailyDay[playerid] = d; gKPR_DailyXP[playerid] = 0; }
+    new dayKey = (y * 10000) + (mo * 100) + d;
+    if (gKPR_DailyDay[playerid] != dayKey) { gKPR_DailyDay[playerid] = dayKey; gKPR_DailyXP[playerid] = 0; }
     if (gKPR_DailyXP[playerid] >= 500) return 0; // Anti-farm 500 XP daily cap!
     if (gKPR_DailyXP[playerid] + amount > 500) amount = 500 - gKPR_DailyXP[playerid];
     gKPR_DailyXP[playerid] += amount;
 
-    new q[220];
+    new q[384];
     mysql_format(g_iHandle, q, sizeof(q),
-        "INSERT INTO `kajur_citypass` (`char_id`, `xp`, `tier`) VALUES (%d, %d, 1) \
-         ON DUPLICATE KEY UPDATE `xp` = `xp` + %d, `tier` = LEAST(10, 1 + FLOOR((`xp` + %d) / 100))",
-        PlayerData[playerid][pID], amount, amount, amount);
+        "INSERT INTO `kajur_citypass` (`char_id`, `xp`, `tier`, `daily_xp`, `daily_xp_day`) VALUES (%d, %d, LEAST(10, 1 + FLOOR(%d / 100)), %d, %d) \
+         ON DUPLICATE KEY UPDATE `xp` = `xp` + %d, `tier` = LEAST(10, 1 + FLOOR(`xp` / 100)), `daily_xp` = %d, `daily_xp_day` = %d",
+        PlayerData[playerid][pID], amount, amount, gKPR_DailyXP[playerid], dayKey,
+        amount, gKPR_DailyXP[playerid], dayKey);
     mysql_tquery(g_iHandle, q);
 
     ShowKajurToast(playerid, TOAST_INFO, "CITY PASS XP", sprintf("+%d XP (%s) - Cek /citypass!", amount, reason), 3500);
@@ -190,8 +225,8 @@ static KPR_RenderOnboard(playerid)
     KPR_AddSprite(playerid, 150.0, 114.0, 340.0,   2.0, "LD_SPAC:white", 0x52FF2EFF);
     KPR_AddText(playerid, 160.0, 121.0, sprintf("PANDUAN WARGA BARU GREEN LINE (%d/5 SELESAI)", doneCnt), 2, 0.15, 0.82, 1, 0xF8FAFCFF);
 
-    gKPR_BtnClose[playerid] = KPR_AddSprite(playerid, 466.0, 119.0, 18.0, 16.0, "LD_SPAC:white", 0xDC2626FF, true);
-    KPR_AddText(playerid, 475.0, 121.5, "X", 2, 0.15, 0.82, 2, 0xFFFFFFFF);
+    gKPR_BtnClose[playerid] = KPR_AddSprite(playerid, 460.0, 117.0, 26.0, 20.0, "LD_SPAC:white", 0xDC2626FF, true);
+    KPR_AddText(playerid, 473.0, 121.0, "X", 2, 0.15, 0.82, 2, 0xFFFFFFFF);
 
     static const oTitles[5][40] = {
         "1. Ambil Sanchez di Garasi Kota",
@@ -214,7 +249,7 @@ static KPR_RenderOnboard(playerid)
         KPR_AddText(playerid, 439.0, sy + 11.0, done ? "SELESAI" : "GPS / CEK", 2, 0.11, 0.60, 2, 0xFFFFFFFF);
     }
 
-    KPR_AddText(playerid, 320.0, 342.0, "Klik tombol biru untuk memasang rute GPS atau menyelesaikan langkah!", 1, 0.125, 0.65, 2, 0x8EFF78FF);
+    KPR_AddText(playerid, 320.0, 342.0, "Klik tombol hijau untuk memasang rute GPS atau menyelesaikan langkah!", 1, 0.125, 0.65, 2, 0x8EFF78FF);
     KPR_ShowAll(playerid);
     return 1;
 }
@@ -225,6 +260,7 @@ static KPR_RenderCityPass(playerid)
 {
     KPR_DestroyUI(playerid);
     gKPR_UIMode[playerid] = KPR_UI_PASS;
+    KPR_SyncDailyXP(playerid);
 
     new q[196], xp = 0, tier = 1, claimed = 0, badge[24];
     format(badge, sizeof(badge), "WARGA BARU");
@@ -248,8 +284,8 @@ static KPR_RenderCityPass(playerid)
     KPR_AddSprite(playerid, 138.0, 108.0, 364.0,   2.0, "LD_SPAC:white", 0x52FF2EFF);
     KPR_AddText(playerid, 148.0, 115.0, sprintf("GREEN LINE CITY PASS S1 - TIER %d/10  [%s]", tier, badge), 2, 0.145, 0.80, 1, 0xF8FAFCFF);
 
-    gKPR_BtnClose[playerid] = KPR_AddSprite(playerid, 478.0, 113.0, 18.0, 16.0, "LD_SPAC:white", 0xDC2626FF, true);
-    KPR_AddText(playerid, 487.0, 115.5, "X", 2, 0.15, 0.82, 2, 0xFFFFFFFF);
+    gKPR_BtnClose[playerid] = KPR_AddSprite(playerid, 472.0, 111.0, 26.0, 20.0, "LD_SPAC:white", 0xDC2626FF, true);
+    KPR_AddText(playerid, 485.0, 115.0, "X", 2, 0.15, 0.82, 2, 0xFFFFFFFF);
 
     // XP Bar
     new xpMod = xp % 100;
@@ -269,21 +305,21 @@ static KPR_RenderCityPass(playerid)
 
     if (isTierTab) {
         static const tRewards[10][44] = {
-            "Tier 1: Bonus Cash $200 + 2x Burger",
+            "Tier 1: Cash $200 + 2x Burger (Min 10 XP)",
             "Tier 2: 2x Medkit + 3x Sprunk",
-            "Tier 3: Bonus Cash $350",
-            "Tier 4: Lencana [WARGA AKTIF] + $250",
-            "Tier 5: Bonus Cash $500 + 2x Bandage",
-            "Tier 6: Bonus Cash $600",
-            "Tier 7: 3x Medkit + $400",
+            "Tier 3: Cash $350 + Lencana [TRADER]",
+            "Tier 4: Cash $250 + Lencana [TIM CO-OP]",
+            "Tier 5: Cash $500 + 2x Bandage",
+            "Tier 6: Cash $600",
+            "Tier 7: 3x Medkit + $400 + [ELITE KOTA]",
             "Tier 8: Bonus Cash $750",
-            "Tier 9: Lencana [ELITE KOTA] + $850",
+            "Tier 9: Bonus Cash $850",
             "Tier 10: GRAND REWARD $1,500 + [LEGEND]"
         };
         new baseIdx = gKPR_PassPage[playerid] * 5;
         for (new r = 0; r < 5; r++) {
             new tIdx = baseIdx + r; // 0..9
-            new bool:unlocked = (tier >= tIdx + 1);
+            new bool:unlocked = (tier >= tIdx + 1) && (tIdx != 0 || xp >= 10);
             new bool:isClaimed = ((claimed & (1 << tIdx)) != 0);
             new Float:ry = 180.0 + (float(r) * 31.0);
 
@@ -350,11 +386,11 @@ public KajurProg_OnClickPTD(playerid, PlayerText:playertextid)
             if (playertextid == gKPR_BtnRow[playerid][s]) {
                 KajurProg_CloseUI(playerid, true);
                 switch (s) {
-                    case 0: { SetPlayerWaypoint(playerid, "Garasi Kota LSIA", 1642.20, -2238.50, 13.49); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #1", "Menuju Garasi Kota LSIA lalu ketik /garkot!", 4500); }
+                    case 0: { CallLocalFunction("KajurGarkot_SetWaypointDefault", "d", playerid); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #1", "Ikuti penanda GPS menuju Garasi Kota lalu tekan [ALT/N] atau /garkot!", 4500); }
                     case 1: { KajurOnb_Advance(playerid, 2); cmd_hp(playerid, ""); }
                     case 2: { SetPlayerWaypoint(playerid, "DMV Los Santos", 1081.29, -1697.27, 13.59); KajurOnb_Advance(playerid, 3); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #3", "Rute DMV dipasang! Gunakan /ktp untuk cek identitas.", 4500); }
-                    case 3: { SetPlayerWaypoint(playerid, "JOKS Lounge & Resto", 1234.15, -1389.50, 13.55); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #4", "Rute JOKS Lounge & Resto dipasang!", 4500); }
-                    case 4: { SetPlayerWaypoint(playerid, "Depot Kurir Paket", 1764.80, -1703.20, 13.55); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #5", "Coba /kurir, /ojol, atau /coop untuk selesaikan misi!", 4500); }
+                    case 3: { SetPlayerWaypoint(playerid, gKResto_Name, gKResto_Pos[0], gKResto_Pos[1], gKResto_Pos[2]); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #4", sprintf("Rute %s dipasang! Makan/bayar tagihan di kasir.", gKResto_Name), 4500); }
+                    case 4: { SetPlayerWaypoint(playerid, "Depot Kurir Paket", 1765.50, -1895.80, 13.56); ShowKajurToast(playerid, TOAST_INFO, "GPS PANDUAN #5", "Coba /kurir, /ojol, atau /coop untuk selesaikan misi!", 4500); }
                 }
                 return 1;
             }
@@ -369,35 +405,70 @@ public KajurProg_OnClickPTD(playerid, PlayerText:playertextid)
             for (new r = 0; r < 5; r++) {
                 if (playertextid == gKPR_BtnRow[playerid][r]) {
                     new tIdx = (gKPR_PassPage[playerid] * 5) + r;
-                    new q[196], tier = 1, claimed = 0;
-                    mysql_format(g_iHandle, q, sizeof(q), "SELECT `tier`, `claimed_mask` FROM `kajur_citypass` WHERE `char_id` = %d LIMIT 1", PlayerData[playerid][pID]);
+                    new q[256], xp = 0, tier = 1, claimed = 0;
+                    mysql_format(g_iHandle, q, sizeof(q), "SELECT `xp`, `tier`, `claimed_mask` FROM `kajur_citypass` WHERE `char_id` = %d LIMIT 1", PlayerData[playerid][pID]);
                     new Cache:res = mysql_query(g_iHandle, q);
-                    if (cache_num_rows() > 0) { cache_get_value_name_int(0, "tier", tier); cache_get_value_name_int(0, "claimed_mask", claimed); }
+                    if (cache_num_rows() > 0) {
+                        cache_get_value_name_int(0, "xp", xp);
+                        cache_get_value_name_int(0, "tier", tier);
+                        cache_get_value_name_int(0, "claimed_mask", claimed);
+                    }
                     cache_delete(res);
 
                     new bit = (1 << tIdx);
-                    if (tier < tIdx + 1 || (claimed & bit)) return 1;
+                    if (tier < tIdx + 1 || (tIdx == 0 && xp < 10) || (claimed & bit)) return 1;
 
+                    // Pre-check inventory slots & weight BEFORE claiming atomically in DB!
+                    new needSlots = 0, Float:addW = 0.0;
                     if (tIdx == 0) {
-                        if (Inventory_Add(playerid, "Cheeseburger", 2703, 2) == -1) return 1;
+                        if (!Inventory_HasItem(playerid, "Cheeseburger")) needSlots++;
+                        addW += Inventory_GetItemWeight("Cheeseburger") * 2.0;
                     } else if (tIdx == 1) {
-                        if (Inventory_Add(playerid, "Medkit", 11738, 2) == -1) return 1;
-                        if (Inventory_Add(playerid, "Sprunk", 1546, 3) == -1) {
-                            Inventory_Remove(playerid, "Medkit", 2);
+                        if (!Inventory_HasItem(playerid, "Medkit")) needSlots++;
+                        if (!Inventory_HasItem(playerid, "Sprunk")) needSlots++;
+                        addW += Inventory_GetItemWeight("Medkit") * 2.0 + Inventory_GetItemWeight("Sprunk") * 3.0;
+                    } else if (tIdx == 4) {
+                        if (!Inventory_HasItem(playerid, "Bandage")) needSlots++;
+                        addW += Inventory_GetItemWeight("Bandage") * 2.0;
+                    } else if (tIdx == 6) {
+                        if (!Inventory_HasItem(playerid, "Medkit")) needSlots++;
+                        addW += Inventory_GetItemWeight("Medkit") * 3.0;
+                    }
+                    if (needSlots > 0 || addW > 0.0) {
+                        if (Inventory_Items(playerid) + needSlots > Inventory_GetMaxSlots(playerid) ||
+                            Inventory_GetTotalWeight(playerid) + addW > Inventory_GetMaxWeight(playerid) + 0.001) {
+                            ShowKajurToast(playerid, TOAST_ERROR, "TAS PENUH", "Kosongkan slot/beban tas sebelum mengklaim hadiah Tier ini (/tas)!", 4000);
                             return 1;
                         }
-                    } else if (tIdx == 4) {
-                        if (Inventory_Add(playerid, "Bandage", 11747, 2) == -1) return 1;
-                    } else if (tIdx == 6) {
-                        if (Inventory_Add(playerid, "Medkit", 11738, 3) == -1) return 1;
                     }
 
-                    new newCl = claimed | bit;
-                    mysql_format(g_iHandle, q, sizeof(q), "UPDATE `kajur_citypass` SET `claimed_mask` = %d WHERE `char_id` = %d", newCl, PlayerData[playerid][pID]);
-                    new Cache:u = mysql_query(g_iHandle, q); cache_delete(u);
+                    // Atomic compare-and-swap claim!
+                    mysql_format(g_iHandle, q, sizeof(q),
+                        "UPDATE `kajur_citypass` SET `claimed_mask` = `claimed_mask` | %d WHERE `char_id` = %d AND `tier` >= %d AND (`claimed_mask` & %d) = 0",
+                        bit, PlayerData[playerid][pID], tIdx + 1, bit);
+                    new Cache:u = mysql_query(g_iHandle, q);
+                    new aff = cache_affected_rows();
+                    cache_delete(u);
+                    if (aff != 1) {
+                        ShowKajurToast(playerid, TOAST_WARNING, "SUDAH DIKLAIM", "Hadiah Tier ini sudah diklaim sebelumnya.", 3500);
+                        KPR_RenderCityPass(playerid);
+                        return 1;
+                    }
+
+                    if (tIdx == 0) {
+                        if (Inventory_Add(playerid, "Cheeseburger", 2703, 2) == -1) ShowKajurToast(playerid, TOAST_WARNING, "TAS PENUH", "Sebagian item tidak muat di tas!", 3500);
+                    } else if (tIdx == 1) {
+                        if (Inventory_Add(playerid, "Medkit", 11738, 2) == -1) ShowKajurToast(playerid, TOAST_WARNING, "TAS PENUH", "Medkit gagal masuk ke tas!", 3500);
+                        if (Inventory_Add(playerid, "Sprunk", 1546, 3) == -1) ShowKajurToast(playerid, TOAST_WARNING, "TAS PENUH", "Sprunk gagal masuk ke tas!", 3500);
+                    } else if (tIdx == 4) {
+                        if (Inventory_Add(playerid, "Bandage", 1580, 2) == -1) ShowKajurToast(playerid, TOAST_WARNING, "TAS PENUH", "Bandage gagal masuk ke tas!", 3500);
+                    } else if (tIdx == 6) {
+                        if (Inventory_Add(playerid, "Medkit", 11738, 3) == -1) ShowKajurToast(playerid, TOAST_WARNING, "TAS PENUH", "Medkit gagal masuk ke tas!", 3500);
+                    }
 
                     static const cashRew[10] = { 200, 0, 350, 250, 500, 600, 400, 750, 850, 1500 };
                     if (cashRew[tIdx] > 0) GiveMoney(playerid, cashRew[tIdx]);
+                    SQL_SaveCharacter(playerid);
 
                     PlayerPlaySound(playerid, 5203, 0.0, 0.0, 0.0);
                     ShowKajurToast(playerid, TOAST_SUCCESS, sprintf("TIER %d DIKLAIM!", tIdx + 1), "Hadiah City Pass berhasil masuk ke karakter kamu!", 4500);
@@ -436,7 +507,8 @@ public KajurProg_OnClickPTD(playerid, PlayerText:playertextid)
 
 CMD:panduan(playerid, params[])
 {
-    if (!IsPlayerSpawned(playerid)) return 1;
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid)) return 1;
+    CallLocalFunction("KajurSuite_CloseOthers", "dd", playerid, 15);
     gKPR_OpenTick[playerid] = GetTickCount();
     KPR_RenderOnboard(playerid);
     SelectTextDraw(playerid, 0x52FF2EFF);
@@ -445,7 +517,8 @@ CMD:panduan(playerid, params[])
 
 CMD:citypass(playerid, params[])
 {
-    if (!IsPlayerSpawned(playerid)) return 1;
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid)) return 1;
+    CallLocalFunction("KajurSuite_CloseOthers", "dd", playerid, 15);
     gKPR_PassTab[playerid] = 0;
     gKPR_OpenTick[playerid] = GetTickCount();
     KPR_RenderCityPass(playerid);
@@ -457,7 +530,8 @@ CMD:pass(playerid, params[]) return cmd_citypass(playerid, params);
 
 CMD:lencana(playerid, params[])
 {
-    if (!IsPlayerSpawned(playerid)) return 1;
+    if (!SQL_IsCharacterLogged(playerid) || !IsPlayerSpawned(playerid)) return 1;
+    CallLocalFunction("KajurSuite_CloseOthers", "dd", playerid, 15);
     gKPR_PassTab[playerid] = 1;
     gKPR_OpenTick[playerid] = GetTickCount();
     KPR_RenderCityPass(playerid);
@@ -482,7 +556,9 @@ hook OnGameModeInitEx()
             `xp` INT NOT NULL DEFAULT 0,\
             `tier` TINYINT NOT NULL DEFAULT 1,\
             `claimed_mask` INT NOT NULL DEFAULT 0,\
-            `active_badge` VARCHAR(24) NOT NULL DEFAULT 'WARGA BARU'\
+            `active_badge` VARCHAR(24) NOT NULL DEFAULT 'WARGA BARU',\
+            `daily_xp` INT NOT NULL DEFAULT 0,\
+            `daily_xp_day` INT NOT NULL DEFAULT 0\
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
     cache_delete(q2);
 
@@ -497,6 +573,7 @@ hook OnPlayerConnect(playerid)
     for (new i = 0; i < KPR_MAX_PTD; i++) gKPR_TD[playerid][i] = PlayerText:INVALID_TEXT_DRAW;
     gKPR_DailyXP[playerid] = 0;
     gKPR_DailyDay[playerid] = 0;
+    gKPR_DailyLoaded[playerid] = false;
     return 1;
 }
 

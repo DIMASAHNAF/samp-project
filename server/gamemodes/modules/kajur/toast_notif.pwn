@@ -317,7 +317,7 @@ stock ShowKajurToast(playerid, type, const title[], const message[], duration = 
     if (duration < 1800) duration = 1800;
     if (duration > 12000) duration = 12000;
 
-    new bool:shiftLeft = (g_KajurDealerUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurPhoneOpen[playerid]);
+    new bool:shiftLeft = (g_KajurDealerUIOpen[playerid] || g_KajurWashUIOpen[playerid] || g_KajurRobUIOpen[playerid] || g_KajurPhoneOpen[playerid] || CallLocalFunction("GLRadioHT_IsOpen", "d", playerid));
 
     // Shift existing stack down (slot 2->3, 1->2, 0->1) so newest alert always lands cleanly at slot 0!
     for (new s = KTOAST_MAX_STACK - 1; s > 0; s--) {

@@ -770,8 +770,8 @@ CMD:obati(playerid, params[])
 
 CMD:kerjasosial(playerid, params[])
 {
-    if (PlayerData[playerid][pJailTime] <= 0)
-        return SendErrorMessage(playerid, "Kerja sosial hanya untuk tahanan yang sedang menjalani masa penjara.");
+    if (PlayerData[playerid][pPrisoned] != 1 || PlayerData[playerid][pJailTime] <= 0)
+        return SendErrorMessage(playerid, "Kerja sosial hanya untuk tahanan lapas yang sedang menjalani masa penjara.");
     if (gKPris_Working[playerid])
         return SendErrorMessage(playerid, "Kamu sedang mengerjakan tugas kerja sosial.");
     if (gettime() < gKPris_LastWork[playerid])
@@ -790,7 +790,7 @@ CMD:banding(playerid, params[])
     if (isnull(params) || strlen(params) < 5)
         return SendSyntaxMessage(playerid, "/banding [alasan permohonan keringanan / pembelaan]");
 
-    new q[320];
+    new q[512];
     mysql_format(g_iHandle, q, sizeof(q),
         "INSERT INTO `kajur_doj_appeals` (`inmate_char_id`, `inmate_name`, `reason`, `status`) VALUES (%d, '%e', '%e', 0)",
         PlayerData[playerid][pID], ReturnName(playerid, 0), params);

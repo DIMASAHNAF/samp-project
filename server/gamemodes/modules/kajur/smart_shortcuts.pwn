@@ -74,8 +74,6 @@ enum {
     KACT_PAWNSHOP
 };
 
-new bool:g_KajurExtraUIOpen[MAX_PLAYERS] = {false, ...};
-
 // Context Action IDs (In-Vehicle)
 enum {
     KVACT_NONE = 0,
@@ -257,10 +255,12 @@ static KShort_DetectFootAction(playerid, hint[], len)
             format(hint, len, "~g~~h~[ALT / N] ~w~Angkut Kayu ke Pickup");
             return KACT_LUMBER_LOAD;
         }
-        new jid = Job_NearestPoint(playerid);
-        if (jid != -1 && JobData[jid][jobType] == JOB_LUMBERJACK) {
-            format(hint, len, "~g~~h~[ALT / N] ~w~Beli Chainsaw ($50)");
-            return KACT_LUMBER_SAW;
+        if (!IsPlayerDuty(playerid) && !PlayerHasWeaponInSlot(playerid, 9)) {
+            new jid = Job_NearestPoint(playerid);
+            if (jid != -1 && JobData[jid][jobType] == JOB_LUMBERJACK) {
+                format(hint, len, "~g~~h~[ALT / N] ~w~Beli Chainsaw ($50)");
+                return KACT_LUMBER_SAW;
+            }
         }
     }
 
@@ -324,7 +324,7 @@ static KShort_DetectFootAction(playerid, hint[], len)
     if (cpNear == 1) { format(hint, len, "~g~~h~[ALT / N] ~w~Buka Brankas PIN Rumah"); return KACT_HOME_SAFE; }
     if (cpNear == 2) { format(hint, len, "~g~[ALT / N] ~w~Lihat / Sewa Kamar Kost"); return KACT_KOST; }
 
-    if (PlayerData[playerid][pJailTime] > 0) {
+    if (PlayerData[playerid][pPrisoned] == 1 && PlayerData[playerid][pJailTime] > 0) {
         format(hint, len, "~g~[ALT / N] ~w~Kerja Sosial Lapas (-60 dtk)");
         return KACT_PRISON_WORK;
     }
@@ -345,9 +345,9 @@ static KShort_DetectVehAction(playerid, hint[], len)
     new vehid = GetPlayerVehicleID(playerid);
     new model = GetVehicleModel(vehid);
 
-    // 0. Garasi Kota (Cukup Klakson untuk langsung memasukkan mobil!)
+    // 0. Garasi Kota (Klakson [H] atau [N / 2] untuk menu Garasi Kota)
     if (CallLocalFunction("KajurGarkot_HasNear", "d", playerid)) {
-        format(hint, len, "~g~[KLAKSON / H] ~w~Masukkan Mobil ke Garasi Kota");
+        format(hint, len, "~g~[H / N / 2] ~w~Menu Garasi Kota (Garkot)");
         return KVACT_GARKOT;
     }
 
@@ -404,14 +404,17 @@ static KShort_DetectVehAction(playerid, hint[], len)
                 return KVACT_TRUCK_ATTACH;
             }
         }
-        if (!PlayerData[playerid][pMissions] && !PlayerData[playerid][pMissionsDelay]) {
-            format(hint, len, "~g~~h~[N / 2] ~w~Ambil Misi Hauling Truk");
-            return KVACT_TRUCK_MISSIONS;
+        if (!PlayerData[playerid][pMissions] && !PlayerData[playerid][pMissionsDelay] && PlayerData[playerid][pTruckerLicenseExpired] && GetVehicleSpeed(vehid, true) < 3.0) {
+            new tjid = Job_NearestPoint(playerid, 20.0);
+            if (tjid != -1 && JobData[tjid][jobType] == JOB_COURIER) {
+                format(hint, len, "~g~~h~[N / 2] ~w~Ambil Misi Hauling Truk");
+                return KVACT_TRUCK_MISSIONS;
+            }
         }
     }
 
-    // 7. Glovebox (Bagasi Dalam) when stopped inside owned personal vehicle
-    if (GetVehicleSpeed(vehid, true) < 3.0 && Vehicle_GetID(vehid) != -1) {
+    // 7. Glovebox (Bagasi Dalam) when stopped inside vehicle with key access
+    if (GetVehicleSpeed(vehid, true) < 3.0 && Vehicle_GetID(vehid) != -1 && CallLocalFunction("KajurVeh_HasKeyAccessPub", "dd", playerid, vehid)) {
         format(hint, len, "~g~~h~[N / 2] ~w~Buka Glovebox (Bagasi Dalam 3D)");
         return KVACT_GLOVEBOX;
     }
@@ -753,7 +756,7 @@ hook OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
 
     if (pState == PLAYER_STATE_ONFOOT) {
         new bool:altP = ((newkeys & KEY_WALK) && !(oldkeys & KEY_WALK));
-        new bool:nP   = ((newkeys & KEY_NO) && !(oldkeys & KEY_NO) && GetPlayerSpecialAction(playerid) != SPECIAL_ACTION_DUCK);
+        new bool:nP   = ((newkeys & KEY_NO) && !(oldkeys & KEY_NO) && (GetPlayerSpecialAction(playerid) != SPECIAL_ACTION_DUCK || Plant_Nearest(playerid) != -1));
 
         if (altP || nP) {
             if (tick - gKShort_LastTick[playerid] < 450) return 1;

@@ -238,9 +238,7 @@ static GLCharUI_Finalize(playerid)
 
     for (new i = 0; i < 30; i++) SendClientMessage(playerid, -1, "");
 
-    SendClientMessageEx(playerid, COLOR_CLIENT, "Green Line Roleplay | Selamat datang di Los Santos, %s!", ReturnName(playerid, 0));
-    SendClientMessageEx(playerid, X11_WHITE, "Modal Awal: "GREEN"$250 Cash "WHITE"dan "GREEN"$250 Bank"WHITE".");
-    SendClientMessageEx(playerid, X11_WHITE, "Gunakan "YELLOW"/faq"WHITE", "YELLOW"/panduan"WHITE", dan "YELLOW"/map"WHITE" untuk informasi kota.");
+    KajurTab_StripColorTags(PlayerData[playerid][pOrigin], PlayerData[playerid][pOrigin], 32);
 
     PlayerData[playerid][pCreated] = 1;
     PlayerData[playerid][pTutorialTime] = 0;
@@ -253,7 +251,7 @@ static GLCharUI_Finalize(playerid)
     PlayerData[playerid][pLogged] = 1;
     PlayerData[playerid][pRegisterDate] = gettime();
 
-    new q[192];
+    new q[512];
     mysql_format(g_iHandle, q, sizeof(q),
         "UPDATE `characters` SET `RegisterDate` = '%d', `Created` = 1, `Skin` = '%d', `Gender` = '%d', `Birthdate` = '%e', `Origin` = '%e' WHERE `ID` = '%d'",
         PlayerData[playerid][pRegisterDate], PlayerData[playerid][pSkin], PlayerData[playerid][pGender],
@@ -263,12 +261,16 @@ static GLCharUI_Finalize(playerid)
     SetPlayerSkinEx(playerid, PlayerData[playerid][pSkin]);
     TogglePlayerSpectating(playerid, false);
     SetDefaultSpawn(playerid);
+    SetPlayerScore(playerid, PlayerData[playerid][pScore]);
+
+    SendClientMessageEx(playerid, COLOR_CLIENT, "Green Line Roleplay | Selamat datang di Los Santos, %s!", ReturnName(playerid, 0));
+    SendClientMessageEx(playerid, X11_WHITE, "Gunakan "YELLOW"/faq"WHITE", "YELLOW"/panduan"WHITE", "YELLOW"/gps"WHITE", "YELLOW"/hp"WHITE", dan "YELLOW"/tablet"WHITE" untuk mulai beraktivitas.");
+
+    // Grant New Citizen Starter Pack ($500 + Sanchez di Garkot + GL Tablet + Radio + Bekal)
+    CallLocalFunction("KajurStarter_Grant", "dd", playerid, 1);
+
     SQL_SaveCharacter(playerid);
     SQL_SaveAccounts(playerid);
-
-    SetPlayerScore(playerid, PlayerData[playerid][pScore]);
-    SetCameraBehindPlayer(playerid);
-    TogglePlayerControllable(playerid, 1);
 
     CallLocalFunction("KajurHUD_SyncVisibility", "d", playerid);
     if (!g_KajurHUDActive[playerid]) {
@@ -370,6 +372,15 @@ public KajurCharUI_Open(playerid)
     return 1;
 }
 
+forward GLCharUI_ReselectTimer(playerid);
+public GLCharUI_ReselectTimer(playerid)
+{
+    if (IsPlayerConnected(playerid) && gCharUI_Open[playerid] && !Dialog_Opened(playerid)) {
+        SelectTextDraw(playerid, 0x39FF14FF);
+    }
+    return 1;
+}
+
 forward KajurCharUI_OnClickTD(playerid, Text:clickedid);
 public KajurCharUI_OnClickTD(playerid, Text:clickedid)
 {
@@ -377,7 +388,7 @@ public KajurCharUI_OnClickTD(playerid, Text:clickedid)
     if (clickedid == Text:INVALID_TEXT_DRAW) {
         if (GetTickCount() - gCharUI_OpenTick[playerid] < 350) return 1;
         if (!Dialog_Opened(playerid)) {
-            SelectTextDraw(playerid, 0x39FF14FF);
+            SetTimerEx("GLCharUI_ReselectTimer", 100, false, "d", playerid);
         }
         return 1;
     }
@@ -458,11 +469,16 @@ Dialog:GLChar_DateBirth(playerid, response, listitem, inputtext[])
                 RED"Format salah atau umur tidak valid (minimal 13 tahun)!\n"WHITE"Gunakan format {39FF14}DD/MM/YYYY {94A3B8}(Contoh: 17/08/2000):",
                 "Simpan", "Batal");
         }
+        if (iMonth == 2 && iDay == 29 && !((iYear % 4 == 0 && iYear % 100 != 0) || (iYear % 400 == 0))) {
+            return Dialog_Show(playerid, GLChar_DateBirth, DIALOG_STYLE_INPUT, "Tanggal Lahir Karakter",
+                RED"Tahun tersebut bukan tahun kabisat (Februari maksimal 28 hari)!\n"WHITE"Gunakan format {39FF14}DD/MM/YYYY {94A3B8}(Contoh: 17/08/2000):",
+                "Simpan", "Batal");
+        }
         format(PlayerData[playerid][pBirthdate], 24, "%02d/%02d/%04d", iDay, iMonth, iYear);
         GLCharUI_RefreshLabels(playerid);
         PlayerPlaySound(playerid, 1054, 0.0, 0.0, 0.0);
     }
-    SelectTextDraw(playerid, 0x39FF14FF);
+    SetTimerEx("GLCharUI_ReselectTimer", 100, false, "d", playerid);
     return 1;
 }
 
@@ -480,7 +496,7 @@ Dialog:GLChar_Origin(playerid, response, listitem, inputtext[])
             PlayerPlaySound(playerid, 1054, 0.0, 0.0, 0.0);
         }
     }
-    SelectTextDraw(playerid, 0x39FF14FF);
+    SetTimerEx("GLCharUI_ReselectTimer", 100, false, "d", playerid);
     return 1;
 }
 
@@ -488,15 +504,17 @@ Dialog:GLChar_OriginCustom(playerid, response, listitem, inputtext[])
 {
     if (!gCharUI_Open[playerid]) return 1;
     if (response) {
-        if (isnull(inputtext) || strlen(inputtext) < 3 || strlen(inputtext) > 28) {
+        new cleanOrigin[32];
+        KajurTab_StripColorTags(inputtext, cleanOrigin, sizeof(cleanOrigin));
+        if (strlen(cleanOrigin) < 3 || strlen(cleanOrigin) > 28) {
             return Dialog_Show(playerid, GLChar_OriginCustom, DIALOG_STYLE_INPUT, "Asal Karakter (Custom)",
                 RED"Panjang teks harus 3 - 28 karakter!\n"WHITE"Masukkan nama negara/kota asal:", "Simpan", "Batal");
         }
-        format(PlayerData[playerid][pOrigin], 32, "%s", inputtext);
+        format(PlayerData[playerid][pOrigin], 32, "%s", cleanOrigin);
         GLCharUI_RefreshLabels(playerid);
         PlayerPlaySound(playerid, 1054, 0.0, 0.0, 0.0);
     }
-    SelectTextDraw(playerid, 0x39FF14FF);
+    SetTimerEx("GLCharUI_ReselectTimer", 100, false, "d", playerid);
     return 1;
 }
 

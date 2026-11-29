@@ -137,7 +137,7 @@ stock KajurGarkot_GetName(idx, dest[], len)
 forward KajurGarkot_HasNear(playerid);
 public KajurGarkot_HasNear(playerid)
 {
-    return (KajurGarkot_GetNearest(playerid, 12.0) != -1) ? 1 : 0;
+    return (KajurGarkot_GetNearest(playerid, 10.0) != -1) ? 1 : 0;
 }
 
 forward KajurGarkot_TryOpen(playerid);
@@ -148,11 +148,82 @@ public KajurGarkot_TryOpen(playerid)
     return KajurGarkot_Open(playerid, idx);
 }
 
+static gKGK_PendingStore[MAX_DYNAMIC_VEHICLES] = {0, ...};
+
+forward KajurGarkot_GetDefaultId();
+public KajurGarkot_GetDefaultId()
+{
+    for (new i = 0; i < MAX_KAJUR_GARKOT; i++) {
+        if (gKGK_Data[i][gkExists]) return gKGK_Data[i][gkSqlId];
+    }
+    return 1;
+}
+
+forward KajurGarkot_SetWaypointDefault(playerid);
+public KajurGarkot_SetWaypointDefault(playerid)
+{
+    if (!IsPlayerConnected(playerid)) return 0;
+    for (new i = 0; i < MAX_KAJUR_GARKOT; i++) {
+        if (gKGK_Data[i][gkExists]) {
+            SetPlayerCheckpoint(playerid, gKGK_Data[i][gkX], gKGK_Data[i][gkY], gKGK_Data[i][gkZ], 4.5);
+            return 1;
+        }
+    }
+    SetPlayerCheckpoint(playerid, KAIRPORT_GARKOT_X, KAIRPORT_GARKOT_Y, KAIRPORT_GARKOT_Z, 4.5);
+    return 1;
+}
+
+forward KajurGarkot_SetPending(carIdx, garkotSqlId);
+public KajurGarkot_SetPending(carIdx, garkotSqlId)
+{
+    if (carIdx < 0 || carIdx >= MAX_DYNAMIC_VEHICLES) return 0;
+    gKGK_PendingStore[carIdx] = garkotSqlId;
+    return 1;
+}
+
+forward KajurGarkot_OnCarCreated(carid);
+public KajurGarkot_OnCarCreated(carid)
+{
+    if (carid < 0 || carid >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, carid)) return 0;
+    if (gKGK_PendingStore[carid] > 0) {
+        new gId = gKGK_PendingStore[carid];
+        gKGK_PendingStore[carid] = 0;
+        KajurGarkot_MarkStored(carid, gId);
+        return 1;
+    }
+    return 0;
+}
+
+forward KajurGarkot_OnSyncVehStored(carIdx, expectedSqlId);
+public KajurGarkot_OnSyncVehStored(carIdx, expectedSqlId)
+{
+    if (carIdx < 0 || carIdx >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, carIdx)) return 0;
+    if (VehicleData[carIdx][cID] != expectedSqlId) return 0;
+    if (cache_num_rows() > 0) {
+        VehicleData[carIdx][cDespawn] = 1;
+        if (IsValidVehicle(VehicleData[carIdx][cVehicle])) {
+            SetVehicleVirtualWorld(VehicleData[carIdx][cVehicle], 50000 + carIdx);
+        }
+    }
+    return 1;
+}
+
+forward KajurGarkot_SyncVehStored(carIdx);
+public KajurGarkot_SyncVehStored(carIdx)
+{
+    if (carIdx < 0 || carIdx >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, carIdx)) return 0;
+    if (VehicleData[carIdx][cID] <= 0) return 0;
+    new q[128];
+    mysql_format(g_iHandle, q, sizeof(q), "SELECT `garkot_id` FROM `kajur_garkot_stored` WHERE `veh_sql_id` = %d LIMIT 1", VehicleData[carIdx][cID]);
+    mysql_tquery(g_iHandle, q, "KajurGarkot_OnSyncVehStored", "dd", carIdx, VehicleData[carIdx][cID]);
+    return 1;
+}
+
 // Persist stored status for a vehicle (also called after Starter Pack creates Sanchez!)
 forward KajurGarkot_MarkStored(carIdx, garkotSqlId);
 public KajurGarkot_MarkStored(carIdx, garkotSqlId)
 {
-    if (!Iter_Contains(DynamicVehicles, carIdx)) return 0;
+    if (carIdx < 0 || carIdx >= MAX_DYNAMIC_VEHICLES || !Iter_Contains(DynamicVehicles, carIdx)) return 0;
     VehicleData[carIdx][cDespawn] = 1;
     if (IsValidVehicle(VehicleData[carIdx][cVehicle])) {
         SetVehicleVirtualWorld(VehicleData[carIdx][cVehicle], 50000 + carIdx);
@@ -584,7 +655,11 @@ public KajurGarkot_Open(playerid, gkIdx)
 static KGK_WithdrawCar(playerid, carIdx)
 {
     new gkIdx = gKGK_ActiveIdx[playerid];
-    if (gkIdx < 0 || !gKGK_Data[gkIdx][gkExists]) return 0;
+    if (gkIdx < 0 || gkIdx >= MAX_KAJUR_GARKOT || !gKGK_Data[gkIdx][gkExists]) return 0;
+    if (!IsPlayerInRangeOfPoint(playerid, 14.0, gKGK_Data[gkIdx][gkX], gKGK_Data[gkIdx][gkY], gKGK_Data[gkIdx][gkZ])) {
+        KajurGarkot_Close(playerid, true);
+        return SendErrorMessage(playerid, "Kamu terlalu jauh dari Garasi Kota!");
+    }
     if (!Iter_Contains(DynamicVehicles, carIdx) || !Vehicle_IsOwner(playerid, carIdx)) return 0;
 
     if (VehicleData[carIdx][cImpounded] != -1)
@@ -628,6 +703,7 @@ static KGK_WithdrawCar(playerid, carIdx)
     PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
     ShowKajurToast(playerid, TOAST_SUCCESS, "KENDARAAN KELUAR",
         sprintf("%s (%s) berhasil dikeluarkan di %s!", GetVehicleNameByModel(VehicleData[carIdx][cModel]), VehicleData[carIdx][cPlate], gKGK_Data[gkIdx][gkName]), 4500);
+    CallLocalFunction("KajurOnb_Advance", "dd", playerid, 1);
     KajurGarkot_Close(playerid, true);
     return 1;
 }
@@ -635,7 +711,11 @@ static KGK_WithdrawCar(playerid, carIdx)
 static KGK_StoreNearbyCar(playerid)
 {
     new gkIdx = gKGK_ActiveIdx[playerid];
-    if (gkIdx < 0 || !gKGK_Data[gkIdx][gkExists]) return 0;
+    if (gkIdx < 0 || gkIdx >= MAX_KAJUR_GARKOT || !gKGK_Data[gkIdx][gkExists]) return 0;
+    if (!IsPlayerInRangeOfPoint(playerid, 14.0, gKGK_Data[gkIdx][gkX], gKGK_Data[gkIdx][gkY], gKGK_Data[gkIdx][gkZ])) {
+        KajurGarkot_Close(playerid, true);
+        return SendErrorMessage(playerid, "Kamu terlalu jauh dari Garasi Kota!");
+    }
 
     new targetCar = -1;
     // Priority 1: Vehicle currently driven by player
@@ -652,6 +732,7 @@ static KGK_StoreNearbyCar(playerid)
         new Float:bestD = 18.0;
         foreach (new c : DynamicVehicles) {
             if (!Vehicle_IsOwner(playerid, c) || VehicleData[c][cDespawn] == 1) continue;
+            if (VehicleData[c][cImpounded] != -1 || VehicleData[c][cInsideInsurance] != 0) continue;
             if (!IsValidVehicle(VehicleData[c][cVehicle]) || GetVehicleVirtualWorld(VehicleData[c][cVehicle]) != 0) continue;
             new Float:vx, Float:vy, Float:vz;
             GetVehiclePos(VehicleData[c][cVehicle], vx, vy, vz);
@@ -668,15 +749,25 @@ static KGK_StoreNearbyCar(playerid)
             "Dekatkan kendaraan pribadimu (maks 18m) ke Garasi Kota ini untuk menyimpannya!", 4000);
         return 0;
     }
+    if (VehicleData[targetCar][cImpounded] != -1 || VehicleData[targetCar][cInsideInsurance] != 0 || VehicleData[targetCar][cDespawn] == 1) {
+        return SendErrorMessage(playerid, "Kendaraan tidak dalam kondisi aktif untuk disimpan di Garasi Kota!");
+    }
 
     new vid = VehicleData[targetCar][cVehicle];
     if (IsValidVehicle(vid)) {
+        new Float:vhp;
+        GetVehicleHealth(vid, vhp);
+        if (vhp < 300.0) {
+            return ShowKajurToast(playerid, TOAST_ERROR, "KENDARAAN TERBAKAR",
+                "Kendaraan terlalu rusak/hampir meledak (< 300 HP)! Perbaiki dulu sebelum disimpan.", 4500);
+        }
         // Safely eject anyone sitting inside
         foreach (new p : Player) {
             if (IsPlayerConnected(p) && GetPlayerVehicleID(p) == vid) {
                 RemovePlayerFromVehicle(p);
             }
         }
+        VehicleData[targetCar][cDespawn] = 1;
         Vehicle_Save(targetCar);
         SetVehicleVirtualWorld(vid, 50000 + targetCar);
     }
@@ -824,6 +915,9 @@ CMD:addgarkot(playerid, params[])
     new Cache:res = mysql_query(g_iHandle, q);
     new sqlid = cache_insert_id();
     cache_delete(res);
+    if (sqlid <= 0) {
+        return SendErrorMessage(playerid, "Gagal menyimpan Garasi Kota ke database!");
+    }
 
     gKGK_Data[slot][gkExists] = true;
     gKGK_Data[slot][gkSqlId]  = sqlid;
@@ -897,12 +991,14 @@ CMD:delgarkot(playerid, params[])
 
 CMD:listgarkot(playerid, params[])
 {
-    new str[1200], cnt = 0;
+    new str[2400], cnt = 0;
     format(str, sizeof(str), "ID\tNama Garasi Kota\tWilayah\n");
     for (new i = 0; i < MAX_KAJUR_GARKOT; i++) {
         if (!gKGK_Data[i][gkExists]) continue;
-        format(str, sizeof(str), "%s#%d\t%s\t%s\n", str, gKGK_Data[i][gkSqlId], gKGK_Data[i][gkName],
+        new line[128];
+        format(line, sizeof(line), "#%d\t%s\t%s\n", gKGK_Data[i][gkSqlId], gKGK_Data[i][gkName],
             GetLocation(gKGK_Data[i][gkX], gKGK_Data[i][gkY], gKGK_Data[i][gkZ]));
+        if (strlen(str) + strlen(line) + 8 < sizeof(str)) strcat(str, line);
         cnt++;
     }
     if (!cnt) strcat(str, "-\tBelum ada Garasi Kota\t-\n");
@@ -1051,6 +1147,16 @@ hook OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
                 "Hanya kendaraan pribadimu yang bisa dimasukkan ke Garasi Kota!", 3500);
             return 1;
         }
+        if (VehicleData[cid][cImpounded] != -1 || VehicleData[cid][cInsideInsurance] != 0 || VehicleData[cid][cDespawn] == 1) {
+            return ShowKajurToast(playerid, TOAST_ERROR, "TIDAK BISA DISIMPAN",
+                "Kendaraan tidak valid untuk dimasukkan ke Garasi Kota!", 3500);
+        }
+        new Float:vhp;
+        GetVehicleHealth(vid, vhp);
+        if (vhp < 300.0) {
+            return ShowKajurToast(playerid, TOAST_ERROR, "KENDARAAN TERBAKAR",
+                "Kendaraan hampir meledak (< 300 HP)! Perbaiki dulu sebelum disimpan.", 4500);
+        }
 
         // Eject driver & passengers cleanly before storing
         foreach (new p : Player) {
@@ -1058,9 +1164,9 @@ hook OnPlayerKeyStateChange(playerid, newkeys, oldkeys)
                 RemovePlayerFromVehicle(p);
             }
         }
+        VehicleData[cid][cDespawn] = 1;
         Vehicle_Save(cid);
         SetVehicleVirtualWorld(vid, 50000 + cid);
-        VehicleData[cid][cDespawn] = 1;
         KajurGarkot_MarkStored(cid, gKGK_Data[gkIdx][gkSqlId]);
 
         PlayerPlaySound(playerid, 1057, 0.0, 0.0, 0.0);
