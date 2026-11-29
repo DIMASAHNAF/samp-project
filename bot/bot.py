@@ -755,7 +755,7 @@ class ServerIPBoardView(discord.ui.View):
         custom_id="glrp_ipboard:donate",
     )
     async def btn_donate(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await interaction.response.send_message(embed=build_donate_info_embed(), ephemeral=True)
+        await interaction.response.send_message(embed=build_donate_pricelist_embed(), ephemeral=True)
 
     @discord.ui.button(
         label="Refresh Status",
