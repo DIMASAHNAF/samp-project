@@ -8,6 +8,7 @@
 [![Voice](https://img.shields.io/badge/SampVoice-v3.1-FACC15?style=for-the-badge&logo=audio-technica&logoColor=black)](https://github.com/CyberMor/sampvoice)
 [![Database](https://img.shields.io/badge/MariaDB-10.11-003545?style=for-the-badge&logo=mariadb&logoColor=white)](https://mariadb.org)
 [![Discord Bot](https://img.shields.io/badge/Discord.py-2.4+-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.com)
+[![GitHub Webhook](https://img.shields.io/badge/GitHub-Webhook%20Connected-34D399?style=for-the-badge&logo=github&logoColor=white)](https://github.com/DIMASAHNAF/samp-project)
 [![Network](https://img.shields.io/badge/Playit.gg-Tunnel%20Protected-green?style=for-the-badge&logo=cloudflare&logoColor=white)](https://playit.gg)
 [![Restart](https://img.shields.io/badge/Auto--Restart-12%20Jam%20(06:00%20%26%2018:00)-EF4444?style=for-the-badge&logo=clockify&logoColor=white)](#-jadwal-auto-restart-12-jam)
 
