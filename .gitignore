@@ -1,0 +1,52 @@
+# ==============================================================================
+# Green Line Roleplay (.gitignore)
+# ==============================================================================
+
+# Credentials & Environment Variables
+.env
+*.env
+bot/.env
+server_state.json
+panel_state.json
+restart_notice.json
+
+# Backups & Compressed Archives
+backups/
+*.tar.gz
+*.rar
+*.zip
+*.sql.gz
+nexora (1).zip
+
+# Python Virtualenv & Cache
+bot/venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Runtime Logs & Dumps
+server_log.txt
+*.log
+server/server_log.txt
+server/logs/
+server/crashinfo.txt
+*.bak
+*.tmp
+*.swp
+
+# Compiled AMX Binaries
+*.amx
+server/gamemodes/*.amx
+
+# Heightmaps & Large Binary Maps (>50MB)
+server/scriptfiles/SAfull.hmap
+
+# OS & Editor Metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.bash_logout
+.bashrc
+.profile
